@@ -1,0 +1,204 @@
+name: Desktop test build
+
+# Unsigned test builds of the desktop app (DESK-12), published as a GitHub
+# pre-release. Signed and notarized releases are DESK-10.
+#
+# Runs only when a `desktop-v*` tag is pushed, so a normal push never spends
+# macOS minutes (10x while this repo is private). "Run workflow" in the Actions
+# tab builds everything and keeps the files as workflow artifacts, but publishes
+# nothing.
+on:
+  push:
+    tags:
+      - "desktop-v*"
+  workflow_dispatch:
+
+# Every job reads only. The publish job asks for more on its own.
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # No Apple certificate exists yet, and none must ever be picked up from a
+  # runner keychain. electron-builder.yml ad-hoc signs the macOS app instead.
+  CSC_IDENTITY_AUTO_DISCOVERY: "false"
+
+jobs:
+  check:
+    # Cheap checks first, on the cheap runner, so a wrong version or a failing
+    # test never costs macOS minutes.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      REF_TYPE: ${{ github.ref_type }}
+      REF_NAME: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history, so the next step can compare the tag with main.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: A release tag must point at a commit on main
+        if: github.ref_type == 'tag'
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::Tag $REF_NAME points at $GITHUB_SHA, which is not on main. Merge it first, then tag the commit on main."
+            exit 1
+          fi
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - name: The app version must match the tag
+        run: |
+          app_version=$(node -p "require('./desktop/package.json').version")
+          if [ "$REF_TYPE" = "tag" ]; then
+            tag_version="${REF_NAME#desktop-v}"
+            if [ "$tag_version" != "$app_version" ]; then
+              echo "::error::Tag $REF_NAME means version $tag_version, but desktop/package.json says $app_version. Bump desktop/package.json, then move or recreate the tag."
+              exit 1
+            fi
+          fi
+          echo "Building version $app_version"
+      - run: npm ci
+      - name: Lint
+        run: npm run lint
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Unit tests
+        run: npm test
+
+  build-macos:
+    needs: check
+    # The expensive one: a single job builds both Mac architectures.
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      # electron-builder downloads the arm64 and x64 Electron builds itself.
+      - run: npm ci
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      - name: Build the app (arm64 and x64, dmg and zip)
+        run: npm run package:mac -w desktop
+      - name: Check the ad-hoc signature
+        run: |
+          for app in desktop/dist/mac/*.app desktop/dist/mac-arm64/*.app; do
+            codesign --verify --deep --strict "$app"
+            codesign -dv "$app" 2>&1 | grep -q 'Signature=adhoc'
+            echo "$app is ad-hoc signed"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-macos
+          path: |
+            desktop/dist/*.dmg
+            desktop/dist/*.zip
+          retention-days: 7
+          if-no-files-found: error
+
+  build-linux:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      - name: Build the app (AppImage and deb)
+        run: npm run package:linux -w desktop
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-linux
+          path: |
+            desktop/dist/*.AppImage
+            desktop/dist/*.deb
+          retention-days: 7
+          if-no-files-found: error
+
+  publish:
+    # Tag pushes only; a manual run, even one started on a tag, stops after the builds.
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [build-macos, build-linux]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REF_NAME: ${{ github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: release
+          merge-multiple: true
+      - name: Checksums
+        working-directory: release
+        run: |
+          ls -l
+          sha256sum -- * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Write the release notes
+        run: |
+          version="${REF_NAME#desktop-v}"
+          # Name the files the builds really produced; electron-builder picks
+          # the arch spelling (x86_64, amd64, x64) per format.
+          appimage=$(cd release && ls -- *.AppImage)
+          deb=$(cd release && ls -- *.deb)
+          files=$(cd release && ls -- *.dmg *.zip | sed 's/^/- `/; s/$/`/')
+          cat > notes.md <<EOF
+          **Unsigned test builds** of the Better University desktop app, version \`$version\`. They are not signed by Apple or notarized yet, so macOS warns about them. Do not give them to anyone who has not been asked to test.
+
+          ## macOS
+
+          Pick the file for your Mac: \`arm64\` for Apple silicon (M1 and later), \`x64\` for Intel.
+
+          $files
+
+          Open the \`.dmg\`, drag **Better University** to Applications, then either:
+
+          - right-click the app, choose **Open**, and confirm; or
+          - run this once in Terminal, then open the app normally:
+
+          \`\`\`bash
+          xattr -dr com.apple.quarantine "/Applications/Better University.app"
+          \`\`\`
+
+          The \`.zip\` has the same app if you prefer it. The app lives in the menu bar and needs Google Chrome installed.
+
+          ## Linux (x64)
+
+          - **AppImage:** \`chmod +x $appimage\`, then run it.
+          - **Debian and Ubuntu:** \`sudo apt install ./$deb\`
+
+          Storing your portal login needs a desktop keyring (GNOME Keyring or KWallet); without one the app refuses to save it.
+
+          ## Check the download
+
+          \`SHA256SUMS.txt\` lists a SHA-256 checksum for every file. On a Mac, run \`shasum -a 256 <the file you downloaded>\` and compare.
+          EOF
+      - name: Create the pre-release
+        run: |
+          gh release create "$REF_NAME" release/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --prerelease \
+            --title "Desktop test build ${REF_NAME#desktop-v}" \
+            --notes-file notes.md

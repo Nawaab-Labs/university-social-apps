@@ -1,6 +1,7 @@
-# Unsigned, unpackaged-to-installer build used to prove the app bundles
-# (`npm run package:dir`). Signing, notarization, installers and auto-update
-# arrive with DESK-10.
+# Test builds (DESK-12): unsigned installers published by the "Desktop test
+# build" workflow. `npm run package:dir` still makes just the app bundle (the
+# --dir flag overrides the targets below). Notarization, a real signing
+# identity, an app icon and auto-update arrive with DESK-10.
 appId: com.nawaablabs.university.desktop
 productName: Better University
 directories:
@@ -9,10 +10,25 @@ files:
   - out/**
   - resources/*.png
   - package.json
+# One naming scheme for every file, so SHA256SUMS.txt and the release notes
+# can refer to them without guessing.
+artifactName: Better-University-${version}-${os}-${arch}.${ext}
 mac:
   category: public.app-category.education
-  identity: null
-  target: dir
+  # No Apple certificate yet: ad-hoc sign ("-"), so Apple-silicon Macs will run
+  # the app once the quarantine flag is removed. This is not notarization.
+  identity: "-"
+  # Hardened runtime plus an ad-hoc signature needs an entitlement for library
+  # validation; the test builds simply turn the hardened runtime off.
+  hardenedRuntime: false
+  target:
+    - dmg
+    - zip
 linux:
   category: Education
-  target: dir
+  # The default comes from the npm package name, which has an @ in it.
+  executableName: better-university
+  maintainer: Nawaab Labs <noreply@users.noreply.github.com>
+  target:
+    - AppImage
+    - deb
