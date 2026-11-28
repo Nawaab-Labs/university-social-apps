@@ -1,0 +1,18 @@
+# Unsigned, unpackaged-to-installer build used to prove the app bundles
+# (`npm run package:dir`). Signing, notarization, installers and auto-update
+# arrive with DESK-10.
+appId: com.nawaablabs.university.desktop
+productName: Better University
+directories:
+  output: dist
+files:
+  - out/**
+  - resources/*.png
+  - package.json
+mac:
+  category: public.app-category.education
+  identity: null
+  target: dir
+linux:
+  category: Education
+  target: dir

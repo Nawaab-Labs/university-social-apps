@@ -1,0 +1,26 @@
+{
+  "name": "university-social-apps",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Better University client apps: desktop now, iOS and Android later.",
+  "workspaces": [
+    "desktop"
+  ],
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "desktop": "npm run start -w desktop",
+    "lint": "eslint .",
+    "typecheck": "npm run typecheck -w desktop",
+    "test": "npm test -w desktop",
+    "build": "npm run build -w desktop"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.16.0",
+    "globals": "^17.14.0",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.74.0"
+  }
+}
