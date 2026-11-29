@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import { IPC, type AppState, type CredentialsInput, type DesktopApi } from '../shared/ipc'
+import { IPC, type AppState, type CredentialsInput, type DesktopApi, type ScrapeRequest } from '../shared/ipc'
 
 // The only thing the page can reach. No generic `invoke`, no `ipcRenderer`.
 const api: DesktopApi = {
@@ -15,8 +15,18 @@ const api: DesktopApi = {
   chromeSmokeTest: () => ipcRenderer.invoke(IPC.chromeSmokeTest),
   saveCredentials: (input: CredentialsInput) =>
     // Pass plain strings only, whatever the page handed us.
-    ipcRenderer.invoke(IPC.saveCredentials, { usn: String(input.usn), password: String(input.password) }),
+    ipcRenderer.invoke(IPC.saveCredentials, {
+      usn: String(input.usn),
+      dob: { dd: String(input.dob.dd), mm: String(input.dob.mm), yyyy: String(input.dob.yyyy) },
+      secondFactor: { type: String(input.secondFactor.type), value: String(input.secondFactor.value) },
+    }),
   clearCredentials: () => ipcRenderer.invoke(IPC.clearCredentials),
+  startScrape: (request: ScrapeRequest) => ipcRenderer.invoke(IPC.startScrape, { feeProfile: request.feeProfile === true }),
+  cancelScrape: () => ipcRenderer.invoke(IPC.cancelScrape),
+  submitSecurityCode: (code: string) => ipcRenderer.invoke(IPC.submitSecurityCode, String(code)),
+  getResults: () => ipcRenderer.invoke(IPC.getResults),
+  deleteLocalData: () => ipcRenderer.invoke(IPC.deleteLocalData),
+  setDiagnostics: (on: boolean) => ipcRenderer.invoke(IPC.setDiagnostics, on === true),
 }
 
 contextBridge.exposeInMainWorld('desktop', api)

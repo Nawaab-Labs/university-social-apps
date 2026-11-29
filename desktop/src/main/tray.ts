@@ -24,8 +24,8 @@ export function createTray(actions: TrayActions): Tray {
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: 'Open', click: actions.open },
-      // Enabled in DESK-08, when the scrape flow exists.
-      { label: 'Refresh now', enabled: false },
+      // Opens the window; the fetch itself starts only from a click there (the student must be present, DS-08).
+      { label: 'Fetch my records…', click: actions.open },
       { type: 'separator' },
       { label: 'Quit', click: actions.quit },
     ]),

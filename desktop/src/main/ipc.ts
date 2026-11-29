@@ -1,18 +1,22 @@
 import { ipcMain, shell, type IpcMainInvokeEvent } from 'electron'
+import { rm } from 'node:fs/promises'
 import { DATASET_NAMES } from '../shared/datasets'
-import { ChromeNotInstalledError } from './scraper/errors'
 import {
   IPC,
   type ActionError,
   type ActionResult,
   type AppState,
   type SmokeTestInfo,
+  type StoredResults,
 } from '../shared/ipc'
 import { CHROME_DOWNLOAD_URL, findChrome } from './chrome'
 import { ChromeAlreadyRunningError, type ChromeSession } from './chromeSession'
 import { CredentialVault, InvalidCredentialsError } from './credentials'
-import { SecureStorageDecryptError, SecureStorageUnavailableError, type Cipher } from './secureStorage'
 import type { ResultStore } from './resultStore'
+import type { ScrapeController } from './scrapeController'
+import { ChromeNotInstalledError } from './scraper/errors'
+import { SecureStorageDecryptError, SecureStorageUnavailableError, type Cipher } from './secureStorage'
+import type { SettingsStore } from './settings'
 import { isTrustedUrl } from './window'
 
 export interface IpcDeps {
@@ -21,9 +25,15 @@ export interface IpcDeps {
   vault: CredentialVault
   store: ResultStore
   chrome: ChromeSession
+  scrape: ScrapeController
+  settings: SettingsStore
+  /** Folder the library writes snapshots into when diagnostics are on. */
+  diagnosticsDir: string
 }
 
-function fail(error: ActionError, message: string): { ok: false; error: ActionError; message: string } {
+type Failure = Extract<ActionResult, { ok: false }>
+
+function fail(error: ActionError, message: string): Failure {
   return { ok: false, error, message }
 }
 
@@ -39,7 +49,7 @@ export async function buildState(deps: IpcDeps): Promise<AppState> {
       if (!(error instanceof SecureStorageDecryptError)) throw error
     }
   }
-  const stored: AppState['stored'] = { academics: null, academic_history: null }
+  const stored: AppState['stored'] = { academics: null, academic_history: null, fee_profile: null }
   if (secureAvailable) {
     for (const name of DATASET_NAMES) {
       try {
@@ -57,56 +67,118 @@ export async function buildState(deps: IpcDeps): Promise<AppState> {
     secureStorageAvailable: secureAvailable,
     credentials,
     stored,
+    scrape: deps.scrape.state,
+    settings: await deps.settings.get(),
+  }
+}
+
+async function loadResults(deps: IpcDeps): Promise<StoredResults> {
+  const results: StoredResults = { academics: null, academic_history: null, fee_profile: null }
+  if (!(await deps.cipher.isAvailable())) return results
+  for (const name of DATASET_NAMES) {
+    try {
+      const [value, savedAt] = await Promise.all([deps.store.load(name), deps.store.savedAt(name)])
+      if (value && savedAt) (results as unknown as Record<string, unknown>)[name] = { savedAt: savedAt.toISOString(), value }
+    } catch (error) {
+      if (!(error instanceof SecureStorageDecryptError)) throw error
+    }
+  }
+  return results
+}
+
+export type Handler = (...args: unknown[]) => Promise<unknown>
+
+/**
+ * Every call the window may make, by channel. Pure of Electron, so tests call
+ * these directly; `registerIpc` adds the sender check.
+ */
+export function createHandlers(deps: IpcDeps, broadcast: () => void): Record<string, Handler> {
+  return {
+    [IPC.getState]: () => buildState(deps),
+
+    [IPC.openChromeDownload]: async () => {
+      // A fixed URL: the window cannot choose what we open.
+      await shell.openExternal(CHROME_DOWNLOAD_URL)
+    },
+
+    [IPC.chromeSmokeTest]: async (): Promise<ActionResult<SmokeTestInfo>> => {
+      if (deps.scrape.running) return fail('scrape_running', 'A fetch is running. Wait for it to finish.')
+      if (!(await findChrome())) return fail('chrome_not_installed', 'Google Chrome is not installed.')
+      try {
+        return { ok: true, ...(await deps.chrome.smokeTest()) }
+      } catch (error) {
+        if (error instanceof ChromeNotInstalledError) return fail('chrome_not_installed', 'Google Chrome is not installed.')
+        if (error instanceof ChromeAlreadyRunningError) return fail('chrome_already_running', error.message)
+        console.error('chrome smoke test failed:', error instanceof Error ? error.name : 'unknown')
+        return fail('chrome_launch_failed', 'Chrome could not be started.')
+      }
+    },
+
+    [IPC.saveCredentials]: async (input): Promise<ActionResult> => {
+      if (deps.scrape.running) return fail('scrape_running', 'A fetch is running. Wait for it to finish.')
+      try {
+        await deps.vault.save(input)
+        broadcast()
+        return { ok: true }
+      } catch (error) {
+        if (error instanceof InvalidCredentialsError) {
+          const message = {
+            usn: 'Enter your USN, for example 1MS00XX000.',
+            dob: 'Enter your date of birth as the portal has it.',
+            secondFactor: 'Enter the digits for your second factor, and choose which one it is.',
+          }[error.field]
+          return fail('invalid_input', message)
+        }
+        if (error instanceof SecureStorageUnavailableError) {
+          return fail('secure_storage_unavailable', 'This computer has no keychain to keep your details safely.')
+        }
+        console.error('saving credentials failed:', error instanceof Error ? error.name : 'unknown')
+        return fail('failed', 'Could not save your details.')
+      }
+    },
+
+    // "Forget my details": removes the keychain-protected file.
+    [IPC.clearCredentials]: async (): Promise<ActionResult> => {
+      if (deps.scrape.running) return fail('scrape_running', 'A fetch is running. Cancel it first.')
+      await deps.vault.clear()
+      broadcast()
+      return { ok: true }
+    },
+
+    [IPC.startScrape]: async (request): Promise<ActionResult> => {
+      const feeProfile = typeof request === 'object' && request !== null && (request as { feeProfile?: unknown }).feeProfile === true
+      return deps.scrape.start({ feeProfile })
+    },
+
+    [IPC.cancelScrape]: async (): Promise<ActionResult> => deps.scrape.cancel(),
+
+    [IPC.submitSecurityCode]: async (code): Promise<ActionResult> => deps.scrape.submitSecurityCode(code),
+
+    [IPC.getResults]: () => loadResults(deps),
+
+    // "Delete local data": the stored records and any diagnostic snapshots. The saved details stay (see "Forget my details").
+    [IPC.deleteLocalData]: async (): Promise<ActionResult> => {
+      if (deps.scrape.running) return fail('scrape_running', 'A fetch is running. Cancel it first.')
+      await deps.store.clear()
+      await rm(deps.diagnosticsDir, { recursive: true, force: true })
+      broadcast()
+      return { ok: true }
+    },
+
+    [IPC.setDiagnostics]: async (on): Promise<ActionResult> => {
+      await deps.settings.setDiagnostics(on === true)
+      broadcast()
+      return { ok: true }
+    },
   }
 }
 
 /** Register every handler. Each one refuses callers that are not our own page. */
 export function registerIpc(deps: IpcDeps, broadcast: () => void): void {
-  const handle = <A extends unknown[], R>(channel: string, fn: (...args: A) => Promise<R>) =>
+  for (const [channel, handler] of Object.entries(createHandlers(deps, broadcast))) {
     ipcMain.handle(channel, (event: IpcMainInvokeEvent, ...args: unknown[]) => {
       if (!isTrustedUrl(event.senderFrame?.url)) throw new Error('untrusted sender')
-      return fn(...(args as A))
+      return handler(...args)
     })
-
-  handle(IPC.getState, () => buildState(deps))
-
-  handle(IPC.openChromeDownload, async () => {
-    // A fixed URL: the window cannot choose what we open.
-    await shell.openExternal(CHROME_DOWNLOAD_URL)
-  })
-
-  handle(IPC.chromeSmokeTest, async (): Promise<ActionResult<SmokeTestInfo>> => {
-    if (!(await findChrome())) return fail('chrome_not_installed', 'Google Chrome is not installed.')
-    try {
-      return { ok: true, ...(await deps.chrome.smokeTest()) }
-    } catch (error) {
-      if (error instanceof ChromeNotInstalledError) return fail('chrome_not_installed', 'Google Chrome is not installed.')
-      if (error instanceof ChromeAlreadyRunningError) return fail('chrome_already_running', error.message)
-      console.error('chrome smoke test failed:', error instanceof Error ? error.name : 'unknown')
-      return fail('chrome_launch_failed', 'Chrome could not be started.')
-    }
-  })
-
-  handle(IPC.saveCredentials, async (input: unknown): Promise<ActionResult> => {
-    try {
-      await deps.vault.save(input)
-      broadcast()
-      return { ok: true }
-    } catch (error) {
-      if (error instanceof InvalidCredentialsError) {
-        return fail('invalid_input', error.field === 'usn' ? 'Enter your USN.' : 'Enter your portal password.')
-      }
-      if (error instanceof SecureStorageUnavailableError) {
-        return fail('secure_storage_unavailable', 'This computer has no keychain to keep the password safely.')
-      }
-      console.error('saving credentials failed:', error instanceof Error ? error.name : 'unknown')
-      return fail('failed', 'Could not save the sign-in.')
-    }
-  })
-
-  handle(IPC.clearCredentials, async (): Promise<ActionResult> => {
-    await deps.vault.clear()
-    broadcast()
-    return { ok: true }
-  })
+  }
 }

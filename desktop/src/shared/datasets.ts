@@ -1,13 +1,14 @@
 /**
- * Shapes of the two data sets the desktop app may keep and later push
+ * Shapes of the data sets the desktop app keeps (the first two may later be pushed)
  * (docs/design/desktop-scraper.md DS-03 in Nawaab-Labs/better-university).
  * They mirror the PUBLIC-05 JSON Schemas `academics` and `academic-history`.
  * Neither can name a student: no USN, name, email, mobile, DOB or photo.
  */
 
-export type DatasetName = 'academics' | 'academic_history'
+export type DatasetName = 'academics' | 'academic_history' | 'fee_profile'
 
-export const DATASET_NAMES: readonly DatasetName[] = ['academics', 'academic_history']
+/** `fee_profile` is kept on this computer only, and only when the student ticks it (DS-03). It is never sent. */
+export const DATASET_NAMES: readonly DatasetName[] = ['academics', 'academic_history', 'fee_profile']
 
 export function isDatasetName(value: unknown): value is DatasetName {
   return typeof value === 'string' && (DATASET_NAMES as readonly string[]).includes(value)
@@ -90,7 +91,19 @@ export interface AcademicHistory {
   portal_updated_on: string | null
 }
 
+/** The portal's "Student Basic Details" block. Personal data (email, mobile): local only. */
+export interface FeeProfile {
+  email: string | null
+  mobile: string | null
+  quota: string | null
+  category_claimed: string | null
+  category_alloted: string | null
+  course_full: string | null
+  batch: string | null
+}
+
 export interface DatasetMap {
   academics: Academics
   academic_history: AcademicHistory
+  fee_profile: FeeProfile
 }

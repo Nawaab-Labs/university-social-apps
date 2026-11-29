@@ -1,10 +1,14 @@
 import { app, BrowserWindow, safeStorage, type Tray } from 'electron'
 import { join } from 'node:path'
+import { findChrome } from './chrome'
 import { ChromeSession } from './chromeSession'
 import { CredentialVault } from './credentials'
 import { buildState, registerIpc } from './ipc'
 import { ResultStore } from './resultStore'
+import { ScrapeController } from './scrapeController'
+import { scrape } from './scraper'
 import { createSafeStorageCipher } from './secureStorage'
+import { SettingsStore } from './settings'
 import { createTray } from './tray'
 import { createMainWindow, lockDownSession } from './window'
 import { IPC } from '../shared/ipc'
@@ -54,23 +58,42 @@ function main(): void {
 
       const userData = app.getPath('userData')
       const vault = new CredentialVault(cipher, join(userData, 'credentials.bin'))
-      // The scrape flow (DESK-08) saves results through this store.
+      // The scrape flow saves results through this store.
       const store = new ResultStore({ cipher, filePath: join(userData, 'results.bin') })
+      const settings = new SettingsStore(join(userData, 'settings.json'))
+      const diagnosticsDir = join(userData, 'diagnostics')
 
       const broadcast = (): void => {
         if (!mainWindow || mainWindow.isDestroyed()) return
         void buildState(deps).then((state) => mainWindow?.webContents.send(IPC.stateChanged, state))
       }
       const chrome = new ChromeSession(undefined, broadcast)
-      const deps = { appVersion: app.getVersion(), cipher, vault, store, chrome }
+      const scrapeController = new ScrapeController({
+        scrape,
+        vault,
+        store,
+        settings,
+        cipher,
+        findChrome,
+        // The student must be looking at the app to start a fetch.
+        isWindowVisible: () => Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized()),
+        diagnosticsDir,
+        onChange: broadcast,
+        // The portal wants a code: make sure the student sees the window.
+        onCodeNeeded: showWindow,
+      })
+      const deps = { appVersion: app.getVersion(), cipher, vault, store, chrome, scrape: scrapeController, settings, diagnosticsDir }
       registerIpc(deps, broadcast)
 
       app.on('before-quit', (event) => {
         quitting = true
-        if (chrome.running && !chromeClosedForQuit) {
+        if ((chrome.running || scrapeController.running) && !chromeClosedForQuit) {
           event.preventDefault()
           chromeClosedForQuit = true
-          void chrome.close().finally(() => app.quit())
+          // Stop a fetch (this closes its Chrome window), close the test Chrome, then quit.
+          if (scrapeController.running) scrapeController.cancel()
+          const timeout = new Promise<void>((resolve) => setTimeout(resolve, 5000))
+          void Promise.race([Promise.all([scrapeController.whenIdle(), chrome.close()]), timeout]).finally(() => app.quit())
         }
       })
 
