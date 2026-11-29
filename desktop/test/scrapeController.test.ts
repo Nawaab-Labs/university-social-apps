@@ -330,6 +330,14 @@ describe('results', () => {
     expect(JSON.stringify(result)).not.toMatch(/SECRET|portal\.example|Login failed/)
   })
 
+  it('a codeless "Login failed" refusal still says the details were not accepted', async () => {
+    const { controller, library } = setup()
+    await controller.start({ feeProfile: false })
+    library.finish({ errors: [{ stage: 'login', code: 'unknown', message: 'Login failed: wrong USN/DOB or portal error.' }] })
+    await controller.whenIdle()
+    expect(last(controller)).toMatchObject({ outcome: 'failed', needs: 'details', summary: expect.stringMatching(/did not accept your details/) })
+  })
+
   it.each([
     ['portal_unreachable', /could not be reached/, null],
     ['portal_identity_blocked', /turned this browser away/, null],

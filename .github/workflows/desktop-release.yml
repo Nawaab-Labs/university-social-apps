@@ -183,12 +183,14 @@ jobs:
 
           The \`.zip\` has the same app if you prefer it. The app lives in the menu bar and needs Google Chrome installed.
 
+          **Keychain prompt:** the first time the app starts, macOS asks to let it use "Better University Safe Storage" in your keychain. Click **Always Allow** (the app keeps your portal details encrypted with that key). Until the builds are signed (DESK-10), every new test build is a new app to macOS, so it asks again. The window stays on "Starting…" until you answer.
+
           ## Linux (x64)
 
           - **AppImage:** \`chmod +x $appimage\`, then run it.
           - **Debian and Ubuntu:** \`sudo apt install ./$deb\`
 
-          Storing your portal login needs a desktop keyring (GNOME Keyring or KWallet); without one the app refuses to save it.
+          Storing your portal details needs a desktop keyring (GNOME Keyring or KWallet); without one the app refuses to save them.
 
           ## Check the download
 
