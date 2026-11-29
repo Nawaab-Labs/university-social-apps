@@ -10,8 +10,10 @@ import {
 } from '../src/main/secureStorage'
 import { useTempDir } from './helpers'
 
-const USN = 'TEST000XX00'
-const PASSWORD = 'not-a-real-password-7731'
+const USN = '1XX00YY000'
+const FACTOR = '58392716'
+/** Obviously fake details. */
+const CREDS = { usn: USN, dob: { dd: '07', mm: '03', yyyy: '2001' }, secondFactor: { type: 'father_mobile', value: FACTOR } } as const
 
 /** A fake OS keychain: reversible, and fails on data it did not produce. */
 function fakeSafeStorage(overrides: Partial<SafeStorageLike> = {}): SafeStorageLike & {
@@ -43,33 +45,36 @@ describe('CredentialVault', () => {
   it('saves through the keychain and loads the same values back', async () => {
     const keychain = fakeSafeStorage()
     const vault = new CredentialVault(createSafeStorageCipher(keychain), file())
-    await vault.save({ usn: USN, password: PASSWORD })
+    await vault.save(CREDS)
     expect(keychain.encryptStringAsync).toHaveBeenCalledOnce()
-    expect(await vault.load()).toEqual({ usn: USN, password: PASSWORD })
+    expect(await vault.load()).toEqual(CREDS)
   })
 
-  it('never writes the USN or password in plain text', async () => {
+  it('never writes the USN, date of birth or second factor in plain text', async () => {
     const vault = new CredentialVault(createSafeStorageCipher(fakeSafeStorage()), file())
-    await vault.save({ usn: USN, password: PASSWORD })
+    await vault.save(CREDS)
     const raw = (await readFile(file())).toString('latin1')
-    expect(raw).not.toContain(PASSWORD)
+    expect(raw).not.toContain(FACTOR)
     expect(raw).not.toContain(USN)
+    expect(raw).not.toContain('2001')
   })
 
-  it('status tells a window the USN but never the password', async () => {
+  it('status tells a window the USN but nothing else', async () => {
     const vault = new CredentialVault(createSafeStorageCipher(fakeSafeStorage()), file())
     expect(await vault.status()).toEqual({ saved: false })
-    await vault.save({ usn: `  ${USN} `, password: PASSWORD })
+    await vault.save({ ...CREDS, usn: `  ${USN.toLowerCase()} ` })
     const status = await vault.status()
     expect(status).toEqual({ saved: true, usn: USN })
-    expect(JSON.stringify(status)).not.toContain(PASSWORD)
+    expect(JSON.stringify(status)).not.toContain(FACTOR)
+    expect(JSON.stringify(status)).not.toContain('2001')
   })
 
-  it('clear forgets everything', async () => {
+  it('clear forgets everything ("Forget my details")', async () => {
     const vault = new CredentialVault(createSafeStorageCipher(fakeSafeStorage()), file())
-    await vault.save({ usn: USN, password: PASSWORD })
+    await vault.save(CREDS)
     await vault.clear()
     expect(await vault.load()).toBeNull()
+    await expect(readFile(file())).rejects.toMatchObject({ code: 'ENOENT' })
     await vault.clear()
   })
 
@@ -78,34 +83,56 @@ describe('CredentialVault', () => {
     const writes = vi.spyOn(process.stdout, 'write')
     const errors = vi.spyOn(process.stderr, 'write')
     const vault = new CredentialVault(createSafeStorageCipher(fakeSafeStorage()), file())
-    await vault.save({ usn: USN, password: PASSWORD })
+    await vault.save(CREDS)
     await vault.load()
     await vault.status()
     await vault.clear()
-    const failure = await vault.save({ usn: USN, password: '' }).catch((error: unknown) => error)
-    const failure2 = await vault.save({ usn: 'has space', password: PASSWORD }).catch((error: unknown) => error)
+    const failure = await vault.save({ ...CREDS, secondFactor: { type: 'father_mobile', value: `${FACTOR}x` } }).catch((error: unknown) => error)
+    const failure2 = await vault.save({ ...CREDS, usn: 'has space' }).catch((error: unknown) => error)
     for (const spy of logs) expect(spy).not.toHaveBeenCalled()
     for (const call of [...writes.mock.calls, ...errors.mock.calls]) {
-      expect(String(call[0])).not.toContain(PASSWORD)
+      expect(String(call[0])).not.toContain(FACTOR)
     }
     expect(failure).toBeInstanceOf(InvalidCredentialsError)
-    expect(String(failure)).not.toContain(PASSWORD)
-    expect(String(failure2)).not.toContain(PASSWORD)
+    expect(String(failure)).not.toContain(FACTOR)
     expect(String(failure2)).not.toContain('has space')
   })
 
   it('rejects bad input before touching the keychain', async () => {
     const keychain = fakeSafeStorage()
     const vault = new CredentialVault(createSafeStorageCipher(keychain), file())
-    for (const bad of [null, {}, { usn: 5, password: 'x' }, { usn: '', password: 'x' }, { usn: 'a'.repeat(33), password: 'x' }, { usn: USN }, { usn: USN, password: 'x'.repeat(257) }, { usn: 'a\u0000b', password: 'x' }]) {
-      await expect(vault.save(bad)).rejects.toBeInstanceOf(InvalidCredentialsError)
-    }
+    const bad = [
+      null,
+      {},
+      { ...CREDS, usn: 5 },
+      { ...CREDS, usn: '' },
+      { ...CREDS, usn: 'a'.repeat(33) },
+      { ...CREDS, usn: 'XX00YY000' },
+      { usn: USN },
+      { ...CREDS, dob: { dd: '31', mm: '02', yyyy: '2001' } },
+      { ...CREDS, dob: { dd: '01', mm: '01', yyyy: '1800' } },
+      { ...CREDS, dob: { dd: '1', mm: '1', yyyy: '2999' } },
+      { ...CREDS, dob: 'yesterday' },
+      { ...CREDS, secondFactor: { type: 'pet_name', value: '1234' } },
+      { ...CREDS, secondFactor: { type: 'abc_id', value: '12ab' } },
+      { ...CREDS, secondFactor: { type: 'abc_id', value: '' } },
+      { ...CREDS, secondFactor: { type: 'abc_id', value: '1'.repeat(13) } },
+      { ...CREDS, secondFactor: 'father_mobile' },
+    ]
+    for (const input of bad) await expect(vault.save(input)).rejects.toBeInstanceOf(InvalidCredentialsError)
     expect(keychain.encryptStringAsync).not.toHaveBeenCalled()
+  })
+
+  it('names the field that is wrong, and only the field', async () => {
+    const vault = new CredentialVault(createSafeStorageCipher(fakeSafeStorage()), file())
+    await expect(vault.save({ ...CREDS, usn: '' })).rejects.toMatchObject({ field: 'usn' })
+    await expect(vault.save({ ...CREDS, dob: { dd: '99', mm: '1', yyyy: '2000' } })).rejects.toMatchObject({ field: 'dob' })
+    await expect(vault.save({ ...CREDS, secondFactor: { type: 'abc_id', value: 'x' } })).rejects.toMatchObject({ field: 'secondFactor' })
   })
 
   it('refuses to save when the keychain is unavailable', async () => {
     const vault = new CredentialVault(createSafeStorageCipher(fakeSafeStorage({ isAsyncEncryptionAvailable: async () => false })), file())
-    await expect(vault.save({ usn: USN, password: PASSWORD })).rejects.toBeInstanceOf(SecureStorageUnavailableError)
+    await expect(vault.save(CREDS)).rejects.toBeInstanceOf(SecureStorageUnavailableError)
     await expect(readFile(file())).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
@@ -119,7 +146,7 @@ describe('CredentialVault', () => {
 
   it('reports a keychain that cannot decrypt as a decrypt error', async () => {
     const writer = new CredentialVault(createSafeStorageCipher(fakeSafeStorage()), file())
-    await writer.save({ usn: USN, password: PASSWORD })
+    await writer.save(CREDS)
     const stranger = fakeSafeStorage({
       decryptStringAsync: vi.fn(async () => {
         throw new Error('wrong key')
@@ -133,17 +160,32 @@ describe('CredentialVault', () => {
     const decrypt = vi
       .fn()
       .mockResolvedValueOnce({ result: 'stale', shouldReEncrypt: true })
-      .mockResolvedValueOnce({ result: JSON.stringify({ usn: USN, password: PASSWORD }), shouldReEncrypt: false })
+      .mockResolvedValueOnce({ result: JSON.stringify(CREDS), shouldReEncrypt: false })
     const keychain = fakeSafeStorage({ decryptStringAsync: decrypt })
     const vault = new CredentialVault(createSafeStorageCipher(keychain), file())
-    await vault.save({ usn: USN, password: PASSWORD })
-    expect(await vault.load()).toEqual({ usn: USN, password: PASSWORD })
+    await vault.save(CREDS)
+    expect(await vault.load()).toEqual(CREDS)
     expect(decrypt).toHaveBeenCalledTimes(2)
+  })
+
+  it('treats a file from before DESK-08 (USN and password) as nothing saved', async () => {
+    const decrypt = vi.fn(async () => ({ result: JSON.stringify({ usn: USN, password: 'x' }), shouldReEncrypt: false }))
+    const keychain = fakeSafeStorage({ decryptStringAsync: decrypt })
+    const vault = new CredentialVault(createSafeStorageCipher(keychain), file())
+    await vault.save(CREDS)
+    expect(await vault.load()).toBeNull()
+    expect(await vault.status()).toEqual({ saved: false })
   })
 })
 
 describe('normalizeCredentials', () => {
-  it('trims the USN and keeps the password exactly', () => {
-    expect(normalizeCredentials({ usn: ` ${USN}\n`, password: ' pw ' })).toEqual({ usn: USN, password: ' pw ' })
+  it('trims and upper-cases the USN, pads the date and keeps the digits exactly', () => {
+    expect(
+      normalizeCredentials({ usn: ` ${USN.toLowerCase()}\n`, dob: { dd: '7', mm: '3', yyyy: '2001' }, secondFactor: { type: 'abc_id', value: '0042' } }),
+    ).toEqual({ usn: USN, dob: { dd: '07', mm: '03', yyyy: '2001' }, secondFactor: { type: 'abc_id', value: '0042' } })
+  })
+
+  it('accepts a temporary USN', () => {
+    expect(normalizeCredentials({ ...CREDS, usn: '1XX00YY000-T' }).usn).toBe('1XX00YY000-T')
   })
 })

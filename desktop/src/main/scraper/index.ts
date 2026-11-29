@@ -1,11 +1,12 @@
-import { createStubScraper } from './stub'
-import type { ScraperLibrary } from './types'
+import { scrape as libraryScrape } from 'msrit-scraper'
+import type { ScrapeFunction } from './types'
 
 export * from './errors'
 export * from './types'
 
 /**
- * The one place the app gets its scraper from. DESK-08 replaces the stub with
- * the real `msrit-scraper` package here and nowhere else.
+ * The one place the app gets the library from (vendored tarball for now, the
+ * npm package later; see the README). Everything else takes a `ScrapeFunction`
+ * so tests can pass a fake.
  */
-export const scraper: ScraperLibrary = createStubScraper()
+export const scrape: ScrapeFunction = (options) => libraryScrape(options) as ReturnType<ScrapeFunction>

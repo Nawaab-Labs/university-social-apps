@@ -1,52 +1,47 @@
-import type { Academics, AcademicHistory } from '../../shared/datasets'
+import type { Academics, AcademicHistory, FeeProfile } from '../../shared/datasets'
+import type { PortalCredentials } from '../credentials'
 
 /**
- * The library seam: the shape of the `msrit-scraper` package as proposed in
- * the PUBLIC-02 inventory, section 4. Names are proposals until the package
- * is published; DESK-08 swaps the stub for the real thing behind this file.
+ * The part of the `msrit-scraper` library this app uses, as the library
+ * documents it (its README and `src/scrape.js`). The package is plain
+ * JavaScript with no type declarations, so this file is the seam: the rest of
+ * the app, and the tests, depend on these shapes and never on the package.
  */
 
-/** Stages the library can read. The desktop app only pushes the first two (DS-03). */
-export type StageName =
-  | 'academics'
-  | 'academic_history'
-  | 'dashboard'
-  | 'fee_profile'
-  | 'timetable'
-  | 'coe'
-  | 'photo'
+/** Stages the app asks for. The library has more; the app reads only these (DS-03). */
+export type StageName = 'fee_profile' | 'academics' | 'academic_history'
 
-export interface SecurityCodeChallenge {
-  /** The portal's code image, base64. */
-  imageBase64: string
+export interface SecurityCodeRequest {
+  /** Base64 of the portal's code image. */
+  image: string
   mime: string
-  /** 1-based; the portal allows a few wrong tries. */
+  /** 1-based. */
   attempt: number
-}
-
-/** Resolves to what the student typed. Rejects or throws to give up. */
-export type SecurityCodeProvider = (challenge: SecurityCodeChallenge) => Promise<string>
-
-export interface PortalCredentials {
-  usn: string
-  password: string
-}
-
-export interface SessionOptions {
-  credentials: PortalCredentials
-  /** How to start the browser. The app always drives the student's own Chrome. */
-  launch?: { channel?: 'chrome'; headless?: boolean }
-  onSecurityCode: SecurityCodeProvider
-  securityCode?: { maxAttempts?: number }
-  /** Off unless the student turns diagnostics on (DS-08). */
-  diagnosticsDir?: string
-  log?: (level: 'debug' | 'info' | 'warn' | 'error', message: string) => void
+  maxAttempts: number
   signal?: AbortSignal
 }
 
-export interface ScrapeError {
-  stage: StageName | null
-  /** A stable `ScraperError.code`, or `stage_not_supported`. */
+/** Resolves to what the student typed. Reject to give up (the library ends the login). */
+export type SecurityCodeProvider = (request: SecurityCodeRequest) => Promise<string>
+
+export interface ScrapeOptions {
+  credentials: PortalCredentials
+  stages: StageName[]
+  /** `false` shows the Chrome window. The app always passes `false` (DS-08). */
+  headless: boolean
+  onSecurityCode: SecurityCodeProvider
+  /** Called as each stage starts; `login` comes first. */
+  onStage?: (stage: string) => void
+  onProgress?: (progress: { stage: string; done: number; total: number }) => void
+  /** Only set when the student turned diagnostics on. */
+  diagnosticsDir?: string
+  log?: (level: string, message: string) => void
+  signal?: AbortSignal
+}
+
+/** One entry of `result.errors`: a stable code, never shown to the student as it is. */
+export interface ScrapeErrorEntry {
+  stage: string
   code: string
   message: string
 }
@@ -55,27 +50,9 @@ export interface ScrapeResult {
   schema_version: 1
   academics?: Academics
   academic_history?: AcademicHistory
-  /** One stage failing does not discard the others. */
-  errors: ScrapeError[]
+  fee_profile?: FeeProfile
+  errors: ScrapeErrorEntry[]
 }
 
-export interface ScrapeOptions extends SessionOptions {
-  stages: StageName[]
-  onStage?: (stage: StageName, state: 'started' | 'done' | 'failed') => void
-  onProgress?: (done: number, total: number) => void
-}
-
-/** One login, then the read methods. */
-export interface PortalSession {
-  open(): Promise<void>
-  login(): Promise<void>
-  readAcademics(): Promise<Academics>
-  readAcademicHistory(): Promise<AcademicHistory>
-  close(): Promise<void>
-}
-
-export interface ScraperLibrary {
-  createSession(options: SessionOptions): PortalSession
-  /** One login, every wanted stage in that session. */
-  scrape(options: ScrapeOptions): Promise<ScrapeResult>
-}
+/** The `scrape` function of the library. */
+export type ScrapeFunction = (options: ScrapeOptions) => Promise<ScrapeResult>

@@ -5,7 +5,7 @@ private until the first release build.
 
 | Folder | What | State |
 | --- | --- | --- |
-| `desktop/` | Electron tray app that reads a student's portal records on their own computer, with their own Google Chrome | shell (DESK-07) |
+| `desktop/` | Electron tray app that reads a student's portal records on their own computer, with their own Google Chrome | shell (DESK-07), fetch flow (DESK-08) |
 | `ios/`, `android/` | Mobile apps | later |
 
 The design is in
@@ -31,8 +31,44 @@ and run it again after a change.
 If the window says Electron is missing, your npm blocked its install script.
 Fetch the binary once with `node node_modules/electron/install.js`.
 
-On the home screen, **Open Chrome (test)** starts your installed Chrome in a
-visible window at `about:blank`. It does not contact the college portal.
+### Fetching your records
+
+1. The first time, the app asks for your USN, date of birth and the portal's
+   second factor (father's or mother's mobile digits, or ABC ID). They are kept
+   only in your operating system's keychain; **Forget my details** removes them.
+2. **Fetch my records** opens your installed Google Chrome in a visible window
+   and signs in to the college portal. You must be at the computer: the app
+   never signs in in the background, and it will not start unless its window is
+   showing.
+3. When the portal shows its security code, the app shows the picture in its
+   own window with a box. You type the code. The app never reads, guesses or
+   solves it. A wrong code is asked for again (up to three times); no answer in
+   three minutes ends the fetch.
+4. It reads attendance and CIE marks per course and the exam history (SGPA and
+   CGPA per semester), and optionally the fee profile if you tick it. The
+   results are encrypted with the keychain and shown in the window with the time
+   they were fetched. **Delete local data** removes them.
+
+Nothing is sent to Better University yet (DESK-09). The "Send to Better
+University" button is a disabled placeholder. Diagnostics are off unless you
+turn them on in Settings; they save unencrypted copies of portal pages on your
+computer, so leave them off unless asked.
+
+**Open Chrome (test)** in Settings starts Chrome at `about:blank` and does not
+contact the college portal.
+
+### The scraping library
+
+The app reads the portal with
+[`msrit-scraper`](https://github.com/nawaab-code/MSRIT-scraper) (MIT). That
+repository is private for now and the package is not on npm, so this repository
+carries a packed copy: `desktop/vendor/msrit-scraper-0.1.0.tgz` (built with
+`npm pack` at its `main`, commit `e3943c0`), and `desktop/package.json` depends
+on it with `file:vendor/msrit-scraper-0.1.0.tgz`. When the package is published
+to npm this switches to the npm version and the tarball is deleted (PUBLIC-07).
+To refresh the copy, run `npm pack` in the library folder, copy the tarball into
+`desktop/vendor/`, update the file name in `desktop/package.json`, then run
+`npm install`.
 
 ### Checks
 
@@ -95,11 +131,17 @@ after notarization and once this repository is public. There is no cask yet.
 - **Locked-down windows.** `contextIsolation`, `sandbox`, no Node in the page,
   a strict CSP, no network from any window, and a preload exposing a handful of
   named functions (`desktop/src/shared/ipc.ts`).
-- **Secrets stay encrypted.** The portal USN and password, and scraped results,
-  are written only after encryption with Electron `safeStorage`, whose key is in
-  the OS keychain. On Linux, with no keyring, the app refuses to store them.
+- **Secrets stay encrypted.** The portal USN, date of birth and second factor,
+  and scraped results, are written only after encryption with Electron
+  `safeStorage`, whose key is in the OS keychain. On Linux, with no keyring, the
+  app refuses to store them. Nothing logs them.
+- **The student is present.** `desktop/src/main/scrapeController.ts` holds the
+  rules the library does not: a fetch starts only from a click while the window
+  shows, the Chrome window is always visible, one fetch at a time, the security
+  code goes to the student and back, and nothing runs on a timer.
 - **Scraper seam.** `desktop/src/main/scraper/` holds the library interface the
-  app codes against. It is a stub with invented sample data until the
-  `msrit-scraper` package replaces it (DESK-08).
+  app codes against (`types.ts`) and the plain-words message for each library
+  error code (`errors.ts`). The library's own messages are never shown or
+  logged.
 
 No licence file yet: the owner decides that before the repository goes public.

@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import { ResultStore } from '../src/main/resultStore'
-import { sampleAcademicHistory, sampleAcademics } from '../src/main/scraper/stub'
+import { sampleAcademicHistory, sampleAcademics } from './fixtures'
 import { SecureStorageDecryptError, SecureStorageUnavailableError } from '../src/main/secureStorage'
 import { aesCipher, useTempDir } from './helpers'
 
