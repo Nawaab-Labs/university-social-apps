@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { codeOf, describeErrorCode, ScrapeCancelledError, SecurityCodeTimeoutError } from '../src/main/scraper/errors'
+import * as library from 'msrit-scraper'
+import { codeOf, codeOfEntry, describeErrorCode, ScrapeCancelledError, SecurityCodeTimeoutError } from '../src/main/scraper/errors'
 
 // Every code the library documents (its README, "Errors"), plus the ones the app adds.
 const LIBRARY_CODES = [
@@ -54,5 +55,63 @@ describe('codeOf', () => {
     expect(codeOf(new Error('boom'))).toBe('unknown')
     expect(codeOf(null)).toBe('unknown')
     expect(codeOf('text')).toBe('unknown')
+  })
+})
+
+// The real library's error classes and codes (vendored package), one mapping each.
+const lib = library as unknown as {
+  ERROR_CODES: Record<string, string>
+  [name: string]: unknown
+}
+const EXPECTED: Record<string, { className: string; message: RegExp; needs: 'details' | 'chrome' | null }> = {
+  auth_failed: { className: 'PortalAuthError', message: /did not accept your details/, needs: 'details' },
+  portal_changed: { className: 'PortalCompatibilityError', message: /looks different/, needs: null },
+  portal_unreachable: { className: 'PortalUnreachableError', message: /could not be reached/, needs: null },
+  portal_identity_blocked: { className: 'PortalIdentityBlockedError', message: /turned this browser away/, needs: null },
+  portal_network_blocked: { className: 'PortalNetworkBlockedError', message: /does not accept this network/, needs: null },
+  security_code_no_provider: { className: 'PortalSecurityCodeError', message: /could not show it/, needs: null },
+  security_code_timeout: { className: 'PortalSecurityCodeError', message: /No security code was entered/, needs: null },
+  security_code_too_many_wrong: { className: 'PortalSecurityCodeError', message: /not accepted too many times/, needs: null },
+  chrome_not_installed: { className: 'ChromeNotInstalledError', message: /google\.com\/chrome/, needs: 'chrome' },
+  rate_limited: { className: 'RateLimitedError', message: /too many requests/, needs: null },
+}
+
+describe('every code of the real msrit-scraper library', () => {
+  it('is covered here, so a new library code cannot slip through as "Something went wrong"', () => {
+    expect(Object.values(lib.ERROR_CODES).sort()).toEqual(Object.keys(EXPECTED).sort())
+  })
+
+  it.each(Object.entries(EXPECTED))('%s has its own plain message', (code, expected) => {
+    const info = describeErrorCode(code)
+    expect(info.message).toMatch(expected.message)
+    expect(info.message).not.toMatch(/Something went wrong/)
+    expect(info.needs).toBe(expected.needs)
+  })
+
+  it.each(Object.entries(EXPECTED))('%s: the library class carries that code', (code, expected) => {
+    const make = (): Error => {
+      if (expected.className === 'PortalSecurityCodeError') return new (lib['PortalSecurityCodeError'] as new (r: string) => Error)(code.replace('security_code_', ''))
+      return new (lib[expected.className] as new (m?: string) => Error)('x')
+    }
+    expect(codeOf(make())).toBe(code)
+  })
+})
+
+describe('codeOfEntry', () => {
+  it('keeps a real code as it is', () => {
+    expect(codeOfEntry({ stage: 'login', code: 'rate_limited', message: 'x' })).toBe('rate_limited')
+    expect(codeOfEntry({ stage: 'academics', code: 'unknown', message: 'Login failed: nope' })).toBe('unknown')
+  })
+
+  it('reads a codeless "Login failed" refusal of the details as the wrong-details code', () => {
+    const entry = { stage: 'login', code: 'unknown', message: 'Login failed: the portal kept us on the verification form — wrong USN/DOB/second factor.' }
+    expect(codeOfEntry(entry)).toBe('auth_failed')
+    expect(describeErrorCode(codeOfEntry(entry)).message).toMatch(/did not accept your details/)
+    expect(codeOfEntry({ stage: 'login', message: 'Login failed: x' })).toBe('auth_failed')
+  })
+
+  it('does not guess for anything else', () => {
+    expect(codeOfEntry({ stage: 'login', code: 'unknown', message: 'Target closed' })).toBe('unknown')
+    expect(codeOfEntry({ stage: 'login' })).toBe('unknown')
   })
 })

@@ -12,7 +12,7 @@ import type {
   StepProgress,
 } from '../shared/ipc'
 import type { PortalCredentials } from './credentials'
-import { codeOf, describeErrorCode, ScrapeCancelledError, SecurityCodeTimeoutError } from './scraper/errors'
+import { codeOf, codeOfEntry, describeErrorCode, ScrapeCancelledError, SecurityCodeTimeoutError } from './scraper/errors'
 import type { ScrapeFunction, ScrapeResult, SecurityCodeProvider, StageName } from './scraper/types'
 
 /**
@@ -333,7 +333,7 @@ export class ScrapeController {
 
     const courseErrors = errors.filter((entry) => entry.stage === 'academics' && result.academics !== undefined && entry.code !== 'rate_limited')
     for (const entry of errors) {
-      const info = describeErrorCode(entry.code)
+      const info = describeErrorCode(codeOfEntry(entry))
       const step = (['login', ...wanted] as string[]).includes(entry.stage) ? (entry.stage as StepId) : null
       if (info.needs && !needs) needs = info.needs
       if (courseErrors.includes(entry)) continue

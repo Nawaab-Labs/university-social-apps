@@ -103,3 +103,15 @@ export function codeOf(error: unknown): string {
   const code = typeof error === 'object' && error !== null ? (error as { code?: unknown }).code : undefined
   return typeof code === 'string' && /^[a-z][a-z0-9_]*$/.test(code) ? code : 'unknown'
 }
+
+/**
+ * The code for one `result.errors` entry. The library gives every login refusal
+ * the code `auth_failed`; if a refusal ever arrives without a code, its
+ * "Login failed" message still means the portal did not accept the details.
+ * The message is only matched, never shown.
+ */
+export function codeOfEntry(entry: { stage?: string; code?: string; message?: string }): string {
+  const code = typeof entry.code === 'string' ? entry.code : 'unknown'
+  if (code === 'unknown' && entry.stage === 'login' && /^Login failed/i.test(String(entry.message ?? ''))) return 'auth_failed'
+  return code
+}
