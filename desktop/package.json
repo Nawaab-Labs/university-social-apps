@@ -1,6 +1,6 @@
 {
   "name": "@university-social/desktop",
-  "version": "0.1.0-test.1",
+  "version": "0.1.0-test.2",
   "private": true,
   "description": "Better University desktop app: reads your portal records on your own computer.",
   "author": "Nawaab Labs",
@@ -17,6 +17,7 @@
     "package:linux": "electron-vite build && electron-builder --linux --x64 --publish never"
   },
   "dependencies": {
+    "msrit-scraper": "file:vendor/msrit-scraper-0.1.0.tgz",
     "playwright-core": "^1.65.1"
   },
   "devDependencies": {
