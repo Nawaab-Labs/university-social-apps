@@ -1,4 +1,4 @@
-import { ipcMain, shell, type IpcMainInvokeEvent } from 'electron'
+import { ipcMain, shell, type BrowserWindow, type IpcMainInvokeEvent } from 'electron'
 import { rm } from 'node:fs/promises'
 import { DATASET_NAMES } from '../shared/datasets'
 import {
@@ -137,10 +137,12 @@ export function createHandlers(deps: IpcDeps, broadcast: () => void): Record<str
       }
     },
 
-    // "Forget my details": removes the keychain-protected file.
+    // "Forget my details": removes the keychain-protected file, and the diagnostic snapshots too, because
+    // a failed login's page copy can show the typed USN, date of birth or second factor.
     [IPC.clearCredentials]: async (): Promise<ActionResult> => {
       if (deps.scrape.running) return fail('scrape_running', 'A fetch is running. Cancel it first.')
       await deps.vault.clear()
+      await rm(deps.diagnosticsDir, { recursive: true, force: true })
       broadcast()
       return { ok: true }
     },
@@ -173,11 +175,18 @@ export function createHandlers(deps: IpcDeps, broadcast: () => void): Record<str
   }
 }
 
-/** Register every handler. Each one refuses callers that are not our own page. */
-export function registerIpc(deps: IpcDeps, broadcast: () => void): void {
+/**
+ * Register every handler. Each one refuses callers that are not our own page,
+ * in the top frame of our own window (not a frame inside it).
+ */
+export function registerIpc(deps: IpcDeps, broadcast: () => void, getWindow: () => BrowserWindow | null): void {
   for (const [channel, handler] of Object.entries(createHandlers(deps, broadcast))) {
     ipcMain.handle(channel, (event: IpcMainInvokeEvent, ...args: unknown[]) => {
-      if (!isTrustedUrl(event.senderFrame?.url)) throw new Error('untrusted sender')
+      const window = getWindow()
+      const frame = event.senderFrame
+      if (!frame || !window || window.isDestroyed() || frame !== window.webContents.mainFrame || !isTrustedUrl(frame.url)) {
+        throw new Error('untrusted sender')
+      }
       return handler(...args)
     })
   }
