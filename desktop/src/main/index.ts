@@ -83,7 +83,7 @@ function main(): void {
         onCodeNeeded: showWindow,
       })
       const deps = { appVersion: app.getVersion(), cipher, vault, store, chrome, scrape: scrapeController, settings, diagnosticsDir }
-      registerIpc(deps, broadcast)
+      registerIpc(deps, broadcast, () => mainWindow)
 
       app.on('before-quit', (event) => {
         quitting = true

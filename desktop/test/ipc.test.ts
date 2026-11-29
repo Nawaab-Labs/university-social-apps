@@ -149,6 +149,17 @@ describe('IPC handlers', () => {
       expect(await t.call(IPC.saveCredentials, CREDS)).toMatchObject({ ok: false, error: 'secure_storage_unavailable' })
     })
 
+    it('"Forget my details" also deletes the diagnostic snapshots, which can show what was typed', async () => {
+      const t = build()
+      await t.call(IPC.saveCredentials, CREDS)
+      await mkdir(t.diagnosticsDir, { recursive: true })
+      await writeFile(join(t.diagnosticsDir, 'login_rejected.html'), '<html>')
+      expect(await t.call(IPC.clearCredentials)).toEqual({ ok: true })
+      await expect(stat(t.diagnosticsDir)).rejects.toMatchObject({ code: 'ENOENT' })
+      // And it is fine when there are none.
+      expect(await t.call(IPC.clearCredentials)).toEqual({ ok: true })
+    })
+
     it('"Forget my details" removes them', async () => {
       const t = build()
       await t.call(IPC.saveCredentials, CREDS)
@@ -294,12 +305,14 @@ describe('IPC handlers', () => {
   })
 
   describe('registerIpc', () => {
-    it('answers our own page and refuses every other sender', async () => {
+    const mainFrame = { url: RENDERER_URL }
+    const windowWith = (frame: unknown, destroyed = false) => ({ isDestroyed: () => destroyed, webContents: { mainFrame: frame } }) as never
+
+    it('answers the top frame of our own window and refuses every other sender', async () => {
       const t = build()
-      registerIpc(t.deps, t.broadcast)
+      registerIpc(t.deps, t.broadcast, () => windowWith(mainFrame))
       const handler = electron.handlers.get(IPC.getState)!
-      const own = { senderFrame: { url: RENDERER_URL } }
-      await expect(handler(own)).resolves.toMatchObject({ appVersion: '0.0.0-test' })
+      await expect(handler({ senderFrame: mainFrame })).resolves.toMatchObject({ appVersion: '0.0.0-test' })
       for (const url of ['https://example.com/', 'file:///tmp/other.html', undefined]) {
         expect(() => handler({ senderFrame: { url } })).toThrow('untrusted sender')
       }
@@ -308,6 +321,27 @@ describe('IPC handlers', () => {
         expect(() => electron.handlers.get(channel)!({ senderFrame: { url: 'https://example.com/' } }, {})).toThrow('untrusted sender')
       }
       expect(t.scrape).not.toHaveBeenCalled()
+    })
+
+    it('refuses a frame inside the window, even one showing our own page', () => {
+      const t = build()
+      registerIpc(t.deps, t.broadcast, () => windowWith(mainFrame))
+      for (const channel of Object.values(IPC).filter((c) => c !== IPC.stateChanged)) {
+        expect(() => electron.handlers.get(channel)!({ senderFrame: { url: RENDERER_URL } }, {})).toThrow('untrusted sender')
+      }
+    })
+
+    it('refuses everyone when there is no window, a destroyed one, or another window', () => {
+      const t = build()
+      const handler = () => electron.handlers.get(IPC.getState)!({ senderFrame: mainFrame })
+      registerIpc(t.deps, t.broadcast, () => null)
+      expect(handler).toThrow('untrusted sender')
+      electron.handlers.clear()
+      registerIpc(t.deps, t.broadcast, () => windowWith(mainFrame, true))
+      expect(handler).toThrow('untrusted sender')
+      electron.handlers.clear()
+      registerIpc(t.deps, t.broadcast, () => windowWith({ url: RENDERER_URL }))
+      expect(handler).toThrow('untrusted sender')
     })
   })
 })
