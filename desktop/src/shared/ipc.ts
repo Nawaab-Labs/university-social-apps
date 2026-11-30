@@ -7,7 +7,7 @@
  * security code image and sends back what the student typed.
  */
 
-import type { DatasetMap, DatasetName } from './datasets'
+import type { DatasetMap, DatasetName, PushableDataset } from './datasets'
 
 export const IPC = {
   getState: 'app:get-state',
@@ -91,6 +91,20 @@ export type ScrapeStatus =
 export interface AppSettings {
   /** Off unless the student turns it on. When on, the library saves page snapshots (personal data) on this computer. */
   diagnostics: boolean
+  /** The data sets ticked at the last send, so the boxes start the same way. Empty until the first send. */
+  sendSelection: PushableDataset[]
+}
+
+/** The Better University sign-in (DS-04): the student's college Google account. The token itself never reaches the window. */
+export interface AccountState {
+  /** False in a build made without the Google client, where sign-in cannot start. */
+  available: boolean
+  user: { email: string; expiresAt: string } | null
+  busy: 'signing_in' | 'sending' | null
+}
+
+export interface SendState {
+  history: { count: number; lastAt: string | null }
 }
 
 export interface AppState {
@@ -123,6 +137,23 @@ export type ActionError =
   | 'not_running'
   | 'not_present'
   | 'failed'
+  // Sign-in and sending (DESK-09)
+  | 'sign_in_unavailable'
+  | 'sign_in_busy'
+  | 'sign_in_cancelled'
+  | 'not_signed_in'
+  | 'session_ended'
+  | 'switched_off'
+  | 'rate_limited'
+  | 'network'
+  | 'not_college_account'
+  | 'sign_up_first'
+  | 'window_hidden'
+  | 'nothing_selected'
+  | 'nothing_to_send'
+  | 'data_too_old'
+  | 'too_large'
+  | 'refused'
 
 export interface SmokeTestInfo {
   chromeVersion: string
@@ -148,6 +179,51 @@ export interface StoredResults {
   academics: { savedAt: string; value: DatasetMap['academics'] } | null
   academic_history: { savedAt: string; value: DatasetMap['academic_history'] } | null
   fee_profile: { savedAt: string; value: DatasetMap['fee_profile'] } | null
+}
+
+export interface SendRequest {
+  /** The data sets the student ticked. Only DS-03's two are accepted; the main process checks. */
+  datasets: PushableDataset[]
+}
+
+/** One thing the server did not store, with the reason in plain words. */
+export interface SendRejection {
+  kind: 'course' | 'academic_history'
+  /** The course's own code, for a course. */
+  courseCode: string | null
+  /** The server's reason code. */
+  reason: string
+  message: string
+}
+
+/** What the server answered to a send, for showing once. Not kept. */
+export interface SendOutcome {
+  receivedAt: string
+  datasets: PushableDataset[]
+  /** Course codes the server stored. */
+  storedCourses: string[]
+  historyStored: boolean
+  rejected: SendRejection[]
+  /** Fields the server did not accept and dropped (names only). */
+  droppedFields: string[]
+}
+
+/**
+ * The local record of one send (DESK-09): when, which data sets, how many things were stored
+ * and rejected. Counts only, never a value.
+ */
+export interface SendHistoryEntry {
+  /** ISO time. */
+  at: string
+  datasets: PushableDataset[]
+  result: 'sent' | 'refused'
+  coursesStored: number
+  historyStored: boolean
+  /** Courses and history parts the server skipped. */
+  rejected: number
+  droppedFields: number
+  /** For `refused`: the server's error code. */
+  refusal?: string
 }
 
 /** What `window.desktop` offers the renderer. */
