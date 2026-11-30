@@ -23,7 +23,7 @@ jobs:
       - run: npm ci
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
-      # Unsigned: signing and notarization arrive with DESK-10.
+      # Ad-hoc signed check of the build. Release signing and notarization are in desktop-release.yml.
       - name: Build the app
         run: npm run package:dir -w desktop
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

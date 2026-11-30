@@ -1,7 +1,9 @@
 name: Desktop test build
 
-# Unsigned test builds of the desktop app (DESK-12), published as a GitHub
-# pre-release. Signed and notarized releases are DESK-10.
+# Test builds of the desktop app (DESK-12), published as a GitHub pre-release.
+# A tag build signs the macOS app with the Developer ID Application certificate
+# and has Apple notarize it (DESK-10). A manual run builds ad-hoc signed files
+# that never see the signing secrets.
 #
 # Runs only when a `desktop-v*` tag is pushed, so a normal push never spends
 # macOS minutes (10x while this repo is private). "Run workflow" in the Actions
@@ -20,11 +22,6 @@ permissions:
 concurrency:
   group: desktop-release-${{ github.ref }}
   cancel-in-progress: false
-
-env:
-  # No Apple certificate exists yet, and none must ever be picked up from a
-  # runner keychain. electron-builder.yml ad-hoc signs the macOS app instead.
-  CSC_IDENTITY_AUTO_DISCOVERY: "false"
 
 jobs:
   check:
@@ -74,9 +71,10 @@ jobs:
 
   build-macos:
     needs: check
-    # The expensive one: a single job builds both Mac architectures.
+    # The expensive one: a single job builds both Mac architectures. Notarization
+    # waits on Apple, usually a few minutes and sometimes much longer.
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -89,14 +87,74 @@ jobs:
       - run: npm ci
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
-      - name: Build the app (arm64 and x64, dmg and zip)
-        run: npm run package:mac -w desktop
-        # The Google "Desktop app" client for sign-in (DESK-09). Only this step sees them; the build
-        # puts them in the app's main process, and a build without them has no sign-in.
+      # Tag builds only (the check job already made sure the tag is on main). The
+      # signing secrets exist only in the two steps below; a manual run falls to
+      # the ad-hoc build, which has none.
+      - name: The signing secrets must be set
+        if: github.ref_type == 'tag'
         env:
+          MAC_CERT_P12: ${{ secrets.MAC_CERT_P12 }}
+          MAC_CERT_PASSWORD: ${{ secrets.MAC_CERT_PASSWORD }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          missing=""
+          for name in MAC_CERT_P12 MAC_CERT_PASSWORD APPLE_API_KEY_P8 APPLE_API_KEY_ID APPLE_API_ISSUER; do
+            [ -n "${!name}" ] || missing="$missing $name"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Repository secrets not set:$missing. A tag build is signed and notarized, so it will not fall back to an unsigned app."
+            exit 1
+          fi
+      - name: Build, sign and notarize the app (arm64 and x64, dmg and zip)
+        if: github.ref_type == 'tag'
+        run: |
+          # The App Store Connect key must be a file for notarization; it lives in the
+          # runner's temp folder for this step only.
+          key="$RUNNER_TEMP/AuthKey.p8"
+          trap 'rm -f "$key"' EXIT
+          (umask 077; printf '%s\n' "$APPLE_API_KEY_P8" > "$key")
+          export APPLE_API_KEY="$key"
+          npm run package:mac -w desktop
+        env:
+          CSC_LINK: ${{ secrets.MAC_CERT_P12 }}
+          CSC_KEY_PASSWORD: ${{ secrets.MAC_CERT_PASSWORD }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          # The Google "Desktop app" client for sign-in (DESK-09). The build puts them in the
+          # app's main process, and a build without them has no sign-in.
+          GOOGLE_DESKTOP_CLIENT_ID: ${{ secrets.GOOGLE_DESKTOP_CLIENT_ID }}
+          GOOGLE_DESKTOP_CLIENT_SECRET: ${{ secrets.GOOGLE_DESKTOP_CLIENT_SECRET }}
+      - name: Check the signature and the notarization
+        if: github.ref_type == 'tag'
+        run: |
+          for app in desktop/dist/mac/*.app desktop/dist/mac-arm64/*.app; do
+            echo "== $app"
+            codesign --verify --deep --strict --verbose=2 "$app"
+            details=$(codesign -dvv "$app" 2>&1)
+            echo "$details" | grep -E 'Identifier=|Authority=|TeamIdentifier=|flags='
+            grep -q 'Authority=Developer ID Application: ' <<<"$details"
+            grep -q 'flags=.*runtime' <<<"$details"
+            codesign -d --entitlements - "$app" 2>&1 | grep -E 'com.apple.security' || true
+            # The notarization ticket is stapled to the app, so it also opens offline.
+            xcrun stapler validate "$app"
+            verdict=$(spctl --assess --type execute --verbose=4 "$app" 2>&1)
+            echo "$verdict"
+            grep -q 'source=Notarized Developer ID' <<<"$verdict"
+            echo "$app is signed and notarized"
+          done
+      - name: Build the app, ad-hoc signed (arm64 and x64, dmg and zip)
+        if: github.ref_type != 'tag'
+        run: npm run package:mac:adhoc -w desktop
+        env:
+          # No certificate may be picked up from the runner's keychain.
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
           GOOGLE_DESKTOP_CLIENT_ID: ${{ secrets.GOOGLE_DESKTOP_CLIENT_ID }}
           GOOGLE_DESKTOP_CLIENT_SECRET: ${{ secrets.GOOGLE_DESKTOP_CLIENT_SECRET }}
       - name: Check the ad-hoc signature
+        if: github.ref_type != 'tag'
         run: |
           for app in desktop/dist/mac/*.app desktop/dist/mac-arm64/*.app; do
             codesign --verify --deep --strict "$app"
@@ -174,7 +232,7 @@ jobs:
           deb=$(cd release && ls -- *.deb)
           files=$(cd release && ls -- *.dmg *.zip | sed 's/^/- `/; s/$/`/')
           cat > notes.md <<EOF
-          **Unsigned test builds** of the Better University desktop app, version \`$version\`. They are not signed by Apple or notarized yet, so macOS warns about them. Do not give them to anyone who has not been asked to test.
+          **Test builds** of the Better University desktop app, version \`$version\`. The macOS app is signed by Nawaab Labs and notarized by Apple. Do not give these to anyone who has not been asked to test.
 
           ## macOS
 
@@ -182,18 +240,9 @@ jobs:
 
           $files
 
-          Open the \`.dmg\`, drag **Better University** to Applications, then either:
+          Open the \`.dmg\`, drag **Better University** to Applications, and open it. macOS may say it was downloaded from the internet; choose **Open**. There is nothing to run in Terminal. The \`.zip\` has the same app if you prefer it. The app lives in the menu bar and needs Google Chrome installed.
 
-          - right-click the app, choose **Open**, and confirm; or
-          - run this once in Terminal, then open the app normally:
-
-          \`\`\`bash
-          xattr -dr com.apple.quarantine "/Applications/Better University.app"
-          \`\`\`
-
-          The \`.zip\` has the same app if you prefer it. The app lives in the menu bar and needs Google Chrome installed.
-
-          **Keychain prompt:** the first time the app starts, macOS asks to let it use "Better University Safe Storage" in your keychain. Click **Always Allow** (the app keeps your portal details encrypted with that key). Until the builds are signed (DESK-10), every new test build is a new app to macOS, so it asks again. The window stays on "Starting…" until you answer.
+          **Keychain prompt:** the first time this app starts, macOS asks to let it use "Better University Safe Storage" in your keychain. Click **Always Allow** (the app keeps your portal details encrypted with that key). Builds signed the same way should not ask again; if a later one does, tell us. The window stays on "Starting…" until you answer.
 
           ## Linux (x64)
 
