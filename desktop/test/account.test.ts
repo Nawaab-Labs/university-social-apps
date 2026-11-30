@@ -28,11 +28,19 @@ describe('SessionStore', () => {
     expect(await store.user()).toBeNull()
   })
 
-  it('drops a session that has expired, and removes the file', async () => {
+  it('keeps a session past the first expiry the server named, because the server slides it while it is used', async () => {
     let now = new Date('2026-12-01T00:00:00Z')
     const store = new SessionStore(aesCipher(), file(), () => now)
     await store.save(session)
-    now = new Date('2027-01-01T00:00:00.000Z')
+    now = new Date('2027-01-15T00:00:00.000Z')
+    expect(await store.load()).toEqual(session)
+  })
+
+  it('drops a session after the server\'s 90-day limit, and removes the file', async () => {
+    let now = new Date('2026-12-01T00:00:00Z')
+    const store = new SessionStore(aesCipher(), file(), () => now)
+    await store.save(session)
+    now = new Date('2027-03-01T00:00:00.000Z')
     expect(await store.load()).toBeNull()
     await expect(stat(file())).rejects.toMatchObject({ code: 'ENOENT' })
   })

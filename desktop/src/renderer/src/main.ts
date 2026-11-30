@@ -1,5 +1,6 @@
-import type { AcademicHistory, Academics, FeeProfile } from '../../shared/datasets'
-import type { AppState, DesktopApi, LastScrape, ScrapeStatus, SecondFactorType, StepId, StepProgress, StoredResults } from '../../shared/ipc'
+import { PUSHABLE_DATASETS, type AcademicHistory, type Academics, type FeeProfile, type PushableDataset } from '../../shared/datasets'
+import type { AppState, DesktopApi, LastScrape, ScrapeStatus, SecondFactorType, SendHistoryEntry, SendOutcome, StepId, StepProgress, StoredResults } from '../../shared/ipc'
+import { buildParts, summarizeParts } from '../../shared/pushBody'
 
 declare global {
   interface Window {
@@ -41,6 +42,13 @@ let notice: { text: string; bad: boolean } | null = null
 let results: StoredResults | null = null
 let resultsKey = ''
 let lastState: AppState | null = null
+// What the student has ticked to send. It starts as their last choice (none, the first time) and changes only when they tick.
+const ticks: Record<PushableDataset, boolean> = { academics: false, academic_history: false }
+let ticksReady = false
+let lastSend: SendOutcome | null = null
+let sendNotice: { text: string; bad: boolean } | null = null
+let sendHistory: SendHistoryEntry[] = []
+let historyKey = ''
 
 function say(text: string, bad = false): void {
   notice = { text, bad }
@@ -252,7 +260,7 @@ function fetchCard(state: AppState): HTMLElement {
     h(
       'p',
       { class: 'muted' },
-      'Opens Chrome on this computer and reads your attendance, CIE marks and exam history from the college portal. You will type the portal’s security code yourself, so stay at the computer. Nothing is sent to anyone.',
+      'Opens Chrome on this computer and reads your attendance, CIE marks and exam history from the college portal. You will type the portal’s security code yourself, so stay at the computer. Nothing is sent to Better University unless you choose to send it, further down.',
     ),
     h(
       'label',
@@ -378,8 +386,6 @@ function resultsCard(state: AppState): HTMLElement {
     h(
       'div',
       { class: 'row spaced' },
-      // DESK-09 turns this on, after the desktop sign-in exists.
-      h('button', { disabled: true, title: 'Not available yet' }, 'Send to Better University (coming soon)'),
       h(
         'button',
         {
@@ -391,6 +397,224 @@ function resultsCard(state: AppState): HTMLElement {
           },
         },
         'Delete local data',
+      ),
+    ),
+  )
+  return card
+}
+
+// ---- sign-in, sending, history -------------------------------------------------------
+
+function accountCard(state: AppState): HTMLElement {
+  const account = state.account
+  const card = h('section', { class: 'card' }, h('h2', {}, 'Your Better University sign-in'))
+  if (!account.available) {
+    card.append(h('p', { class: 'muted' }, 'Signing in is not available in this build of the app, so it cannot send anything. Fetching and viewing your records still work.'))
+    return card
+  }
+  if (account.busy === 'signing_in') {
+    card.append(
+      h('p', {}, 'Finish signing in with Google in your browser, then come back here.'),
+      h(
+        'button',
+        {
+          onclick: async () => {
+            const result = await api.cancelSignIn()
+            if (!result.ok) say(result.message, true)
+          },
+        },
+        'Cancel sign-in',
+      ),
+    )
+    return card
+  }
+  if (account.user) {
+    card.append(
+      h(
+        'div',
+        { class: 'row' },
+        h('span', {}, 'Signed in as ', h('strong', {}, account.user.email), '.'),
+        h(
+          'button',
+          {
+            disabled: account.busy !== null,
+            onclick: async () => {
+              const result = await api.signOut()
+              if (!result.ok) say(result.message, true)
+              else say(result.serverNotified ? 'Signed out.' : 'Signed out on this computer. Better University could not be reached to end it there; it ends by itself after a while.')
+            },
+          },
+          'Sign out',
+        ),
+      ),
+    )
+    return card
+  }
+  card.append(
+    h(
+      'p',
+      { class: 'muted' },
+      'To send your records you sign in with your college Google account (the one that ends in @msrit.edu), in your own browser. The app never sees your Google password. You need to have signed up in the Better University mobile app first.',
+    ),
+    h(
+      'button',
+      {
+        class: 'primary',
+        onclick: async () => {
+          const result = await api.signIn()
+          say(result.ok ? 'Signed in.' : result.message, !result.ok)
+        },
+      },
+      'Sign in with Google',
+    ),
+  )
+  return card
+}
+
+const SEND_LABELS: Record<PushableDataset, string> = {
+  academics: 'Attendance and CIE marks',
+  academic_history: 'Exam history (SGPA and CGPA)',
+}
+
+function plural(count: number, one: string, many = `${one}s`): string {
+  return `${count} ${count === 1 ? one : many}`
+}
+
+/** What is stored for each sendable data set, in the same counts the send will hold; null when nothing is stored. */
+function whatWillBeSent(): Record<PushableDataset, { savedAt: string; text: string } | null> {
+  const stored = {
+    academics: results?.academics ?? null,
+    academic_history: results?.academic_history ?? null,
+  }
+  const parts = buildParts(PUSHABLE_DATASETS, { academics: stored.academics?.value ?? null, academic_history: stored.academic_history?.value ?? null })
+  const summary = summarizeParts(parts)
+  return {
+    academics:
+      stored.academics && summary.academics
+        ? {
+            savedAt: stored.academics.savedAt,
+            text: `${plural(summary.academics.courses, 'course')}${summary.academics.courseCodes.length > 0 ? ` (${summary.academics.courseCodes.join(', ')})` : ''}, ${plural(summary.academics.attendanceRecords, 'attendance entry', 'attendance entries')}, ${plural(summary.academics.cieMarks, 'CIE mark')}`,
+          }
+        : null,
+    academic_history:
+      stored.academic_history && summary.academicHistory
+        ? {
+            savedAt: stored.academic_history.savedAt,
+            text: `${plural(summary.academicHistory.sessions, 'exam session')}, ${plural(summary.academicHistory.sessionCourses, 'course result')}, ${plural(summary.academicHistory.backlogs, 'backlog')}`,
+          }
+        : null,
+  }
+}
+
+function sendOutcomeView(outcome: SendOutcome): HTMLElement {
+  const storedAny = outcome.storedCourses.length > 0 || outcome.historyStored
+  return h(
+    'div',
+    { class: 'spaced' },
+    h('p', {}, h('span', { class: storedAny ? 'pill ok' : 'pill warn' }, storedAny ? 'Sent' : 'Nothing stored'), ` Answered ${time(outcome.receivedAt)}.`),
+    outcome.storedCourses.length > 0 ? h('p', {}, `Stored: ${plural(outcome.storedCourses.length, 'course')} (${outcome.storedCourses.join(', ')}).`) : null,
+    outcome.historyStored ? h('p', {}, 'Stored: your exam history.') : null,
+    outcome.rejected.length > 0
+      ? h(
+          'div',
+          {},
+          h('p', {}, `Not stored (${outcome.rejected.length}):`),
+          h('ul', { class: 'issues' }, ...outcome.rejected.map((r) => h('li', {}, `${r.kind === 'course' ? (r.courseCode ?? 'A course') : 'Exam history'}: ${r.message}`))),
+        )
+      : null,
+    outcome.droppedFields.length > 0
+      ? h('p', { class: 'muted' }, `The server ignored these fields it does not use: ${outcome.droppedFields.join(', ')}.`)
+      : null,
+    h('p', { class: 'muted' }, 'Better University shows this only to you, marked “From your computer”, until its own fetch of your records confirms it.'),
+  )
+}
+
+function sendCard(state: AppState): HTMLElement {
+  const card = h('section', { class: 'card' }, h('h2', {}, 'Send to Better University'))
+  const available = whatWillBeSent()
+  const signedIn = state.account.user !== null
+  const sending = state.account.busy === 'sending'
+  card.append(
+    h(
+      'p',
+      { class: 'muted' },
+      'You choose what goes, every time, and nothing is sent unless you click Send while this window is showing. What you send is your own report: the app does not prove it. It is shown only to you.',
+    ),
+  )
+  for (const name of PUSHABLE_DATASETS) {
+    const info = available[name]
+    const box = h('input', { type: 'checkbox', name: `send-${name}`, ...(ticks[name] && info ? { checked: true } : {}), ...(info ? {} : { disabled: true }) })
+    box.addEventListener('change', () => {
+      ticks[name] = box.checked
+      if (lastState) render(lastState)
+    })
+    card.append(
+      h(
+        'label',
+        { class: 'checkbox' },
+        box,
+        h('span', {}, h('strong', {}, SEND_LABELS[name]), info ? ` — ${info.text}. Fetched ${time(info.savedAt)}.` : ' — nothing fetched yet.'),
+      ),
+    )
+  }
+  card.append(
+    h('p', { class: 'muted' }, 'Never sent: your fee profile, name, USN, photo, timetable, or your portal details. They stay on this computer.'),
+  )
+  const chosen = PUSHABLE_DATASETS.filter((name) => ticks[name] && available[name])
+  add(
+    card,
+    h(
+      'div',
+      { class: 'row' },
+      h(
+        'button',
+        {
+          class: 'primary',
+          disabled: !signedIn || chosen.length === 0 || state.account.busy !== null || state.scrape.phase === 'running',
+          onclick: async () => {
+            sendNotice = null
+            lastSend = null
+            const result = await api.sendRecords({ datasets: [...chosen] })
+            if (result.ok) lastSend = result.outcome
+            else sendNotice = { text: result.message, bad: true }
+            if (lastState) render(lastState)
+          },
+        },
+        sending ? 'Sending…' : 'Send',
+      ),
+      !signedIn ? h('span', { class: 'muted' }, 'Sign in first.') : chosen.length === 0 ? h('span', { class: 'muted' }, 'Tick what to send.') : null,
+    ),
+    sendNotice ? h('p', { class: sendNotice.bad ? 'message bad' : 'message' }, sendNotice.text) : null,
+    lastSend ? sendOutcomeView(lastSend) : null,
+  )
+  return card
+}
+
+function historyCard(): HTMLElement {
+  const card = h('section', { class: 'card' }, h('h2', {}, 'What you sent'))
+  if (sendHistory.length === 0) {
+    card.append(h('p', { class: 'muted' }, 'Nothing sent yet.'))
+    return card
+  }
+  card.append(
+    h('p', { class: 'muted' }, 'A record kept on this computer only: when, what, and how many things were stored. No marks or names. “Forget my details” deletes it.'),
+    h(
+      'table',
+      {},
+      h('thead', {}, h('tr', {}, h('th', {}, 'When'), h('th', {}, 'What'), h('th', {}, 'Stored'), h('th', {}, 'Not stored'))),
+      h(
+        'tbody',
+        {},
+        ...sendHistory.map((entry) =>
+          h(
+            'tr',
+            {},
+            h('td', {}, time(entry.at)),
+            h('td', {}, entry.datasets.map((name) => SEND_LABELS[name]).join(', ')),
+            h('td', { class: 'num' }, entry.result === 'refused' ? 'Refused' : `${plural(entry.coursesStored, 'course')}${entry.historyStored ? ' + exam history' : ''}`),
+            h('td', { class: 'num' }, entry.result === 'refused' ? '–' : String(entry.rejected)),
+          ),
+        ),
       ),
     ),
   )
@@ -415,18 +639,22 @@ function settingsCard(state: AppState): HTMLElement {
       ),
     ),
     h('p', {}, h('span', { class: state.chrome.found ? 'pill ok' : 'pill bad' }, state.chrome.found ? 'Chrome found' : 'No Chrome'), state.chrome.found ? ` ${state.chrome.path}` : ''),
-    state.credentials.saved
+    state.credentials.saved || state.account.user || state.send.history.count > 0
       ? h(
           'div',
           { class: 'row' },
-          h('span', {}, `Details saved for ${state.credentials.usn}.`),
+          h(
+            'span',
+            {},
+            `On this computer: ${[state.credentials.saved ? `your portal details (${state.credentials.usn})` : null, state.account.user ? 'your sign-in' : null, state.send.history.count > 0 ? 'your send history' : null].filter((x) => x !== null).join(', ')}.`,
+          ),
           h(
             'button',
             {
-              disabled: state.scrape.phase === 'running',
+              disabled: state.scrape.phase === 'running' || state.account.busy !== null,
               onclick: async () => {
                 const result = await api.clearCredentials()
-                say(result.ok ? 'Your details were removed from this computer.' : result.message, !result.ok)
+                say(result.ok ? 'Your details, sign-in and send history were removed from this computer.' : result.message, !result.ok)
               },
             },
             'Forget my details',
@@ -461,6 +689,9 @@ function homeScreen(state: AppState): HTMLElement {
     h('p', { class: notice?.bad ? 'message bad' : 'message' }, notice?.text ?? ''),
     state.credentials.saved ? fetchCard(state) : setupCard(state),
     resultsCard(state),
+    accountCard(state),
+    sendCard(state),
+    historyCard(),
     settingsCard(state),
   )
 }
@@ -469,6 +700,10 @@ function homeScreen(state: AppState): HTMLElement {
 
 function render(state: AppState): void {
   lastState = state
+  if (!ticksReady) {
+    ticksReady = true
+    for (const name of state.settings.sendSelection) ticks[name] = true
+  }
   // Rebuilding the page must not steal the student's cursor while they type.
   const active = document.activeElement
   const focusName = active instanceof HTMLInputElement ? active.name : ''
@@ -487,6 +722,7 @@ function render(state: AppState): void {
   if (state.scrape.phase === 'running' && state.scrape.securityCode && !focusName) root.querySelector<HTMLInputElement>('input[name="code"]')?.focus()
 
   void loadResults(state)
+  void loadHistory(state)
 }
 
 /** Read the stored records again whenever something was saved or deleted. */
@@ -495,6 +731,15 @@ async function loadResults(state: AppState): Promise<void> {
   if (key === resultsKey) return
   resultsKey = key
   results = await api.getResults()
+  if (lastState) render(lastState)
+}
+
+/** Read the send history again whenever a send was recorded or the history was cleared. */
+async function loadHistory(state: AppState): Promise<void> {
+  const key = `${state.send.history.count}|${state.send.history.lastAt ?? ''}`
+  if (key === historyKey) return
+  historyKey = key
+  sendHistory = await api.getSendHistory()
   if (lastState) render(lastState)
 }
 
