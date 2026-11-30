@@ -10,6 +10,17 @@ export type DatasetName = 'academics' | 'academic_history' | 'fee_profile'
 /** `fee_profile` is kept on this computer only, and only when the student ticks it (DS-03). It is never sent. */
 export const DATASET_NAMES: readonly DatasetName[] = ['academics', 'academic_history', 'fee_profile']
 
+/**
+ * The only data sets that may be sent (DS-03). Everything else the app reads (the fee profile, and what the
+ * library reads for its own login) stays on this computer, and no code path may add to this list by accident.
+ */
+export const PUSHABLE_DATASETS = ['academics', 'academic_history'] as const
+export type PushableDataset = (typeof PUSHABLE_DATASETS)[number]
+
+export function isPushableDataset(value: unknown): value is PushableDataset {
+  return typeof value === 'string' && (PUSHABLE_DATASETS as readonly string[]).includes(value)
+}
+
 export function isDatasetName(value: unknown): value is DatasetName {
   return typeof value === 'string' && (DATASET_NAMES as readonly string[]).includes(value)
 }
