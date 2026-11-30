@@ -185,8 +185,12 @@ certificate; `package:mac` signs and notarizes and needs `CSC_LINK`,
 `APPLE_API_ISSUER`. The hardened runtime and its two entitlements (the ones
 Electron's JavaScript engine needs) are in `desktop/build/entitlements.mac.plist`.
 
-Windows signing, auto-update and an app icon are still open in DESK-10
-([Nawaab-Labs/better-university#476](https://github.com/Nawaab-Labs/better-university/issues/476)).
+Still open in DESK-10
+([Nawaab-Labs/better-university#476](https://github.com/Nawaab-Labs/better-university/issues/476)):
+auto-update, which reads this repository's GitHub releases and so waits until it
+is public (a private-repository token must never ship inside the app), and
+Windows, which is deliberately later (an unsigned build first, then the
+Microsoft Store). The app icon is `desktop/build/icon.png`.
 Before this repository goes public, move the five secrets into a GitHub
 environment limited to `desktop-v*` tags so nothing else can read them.
 
