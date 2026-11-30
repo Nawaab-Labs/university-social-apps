@@ -169,7 +169,13 @@ published. Students open it with no right-click or Terminal step. A tag build
 with a missing secret fails; it never falls back to an unsigned app. A manual
 "Run workflow" build is ad-hoc signed and never sees the secrets.
 
-Repository secrets (Settings, Secrets and variables, Actions):
+The five secrets are **environment secrets** of the `desktop-release`
+environment (Settings, Environments), which only `desktop-v*` tags may use. The
+signed macOS job is the only job that runs in it, so no other branch, pull
+request or manual run can read them. Set one with
+`gh secret set NAME --env desktop-release -R Nawaab-Labs/university-social-apps`.
+If the environment's tag rule is ever removed, any branch the workflow runs on
+could read them, so keep it.
 
 | Secret | What it is |
 | --- | --- |
@@ -191,8 +197,6 @@ auto-update, which reads this repository's GitHub releases and so waits until it
 is public (a private-repository token must never ship inside the app), and
 Windows, which is deliberately later (an unsigned build first, then the
 Microsoft Store). The app icon is `desktop/build/icon.png`.
-Before this repository goes public, move the five secrets into a GitHub
-environment limited to `desktop-v*` tags so nothing else can read them.
 
 Homebrew distribution is planned as DESK-13
 ([Nawaab-Labs/better-university#489](https://github.com/Nawaab-Labs/better-university/issues/489)),
