@@ -8,10 +8,17 @@ import { readEncryptedFile, removeFile, SecureStorageDecryptError, writeEncrypte
  */
 
 const FORMAT_VERSION = 1
+const DAY_MS = 24 * 3600 * 1000
+/**
+ * The server's hard limit on a desktop session (DS-04: 90 days). Its idle limit (30 days) slides every time the
+ * session is used, and the server does not tell us when it moves, so the first `expiresAt` is only a guess: the app
+ * keeps the session until the 90 days are up, or until the server says no (a 401, which ends it here as well).
+ */
+export const SESSION_MAX_DAYS = 90
 
 export interface StoredSession {
   token: string
-  /** ISO time the server says the session ends. */
+  /** ISO time the server said the session would end when it was issued (it moves while the session is used). */
   expiresAt: string
   /** Shown as "signed in as"; from the Google sign-in, not trusted for anything else. */
   email: string
@@ -24,6 +31,8 @@ export interface SignedInUser {
 
 interface SessionFile extends StoredSession {
   v: number
+  /** ISO time it was saved here. */
+  signedAt: string
 }
 
 export class SessionStore {
@@ -34,7 +43,7 @@ export class SessionStore {
   ) {}
 
   async save(session: StoredSession): Promise<void> {
-    const file: SessionFile = { v: FORMAT_VERSION, token: session.token, expiresAt: session.expiresAt, email: session.email }
+    const file: SessionFile = { v: FORMAT_VERSION, token: session.token, expiresAt: session.expiresAt, email: session.email, signedAt: this.now().toISOString() }
     await writeEncryptedFile(this.cipher, this.filePath, JSON.stringify(file))
   }
 
@@ -56,7 +65,7 @@ export class SessionStore {
       return null
     }
     if (!isSessionFile(parsed)) return null
-    if (new Date(parsed.expiresAt).getTime() <= this.now().getTime()) {
+    if (new Date(parsed.signedAt).getTime() + SESSION_MAX_DAYS * DAY_MS <= this.now().getTime()) {
       await this.clear()
       return null
     }
@@ -83,6 +92,8 @@ function isSessionFile(value: unknown): value is SessionFile {
     file.token.length > 0 &&
     typeof file.email === 'string' &&
     typeof file.expiresAt === 'string' &&
-    !Number.isNaN(new Date(file.expiresAt).getTime())
+    !Number.isNaN(new Date(file.expiresAt).getTime()) &&
+    typeof file.signedAt === 'string' &&
+    !Number.isNaN(new Date(file.signedAt).getTime())
   )
 }
