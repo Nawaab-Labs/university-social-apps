@@ -27,7 +27,7 @@ import { AccountController } from '../src/main/desktop/account'
 import { SendHistoryStore } from '../src/main/desktop/historyStore'
 import { PushController } from '../src/main/desktop/push'
 import { SessionStore } from '../src/main/desktop/sessionStore'
-import { buildState, createHandlers, registerIpc, type IpcDeps } from '../src/main/ipc'
+import { buildState, createHandlers, registerIpc, sendStateToWindow, type IpcDeps } from '../src/main/ipc'
 import { ResultStore } from '../src/main/resultStore'
 import { ScrapeController } from '../src/main/scrapeController'
 import { SettingsStore } from '../src/main/settings'
@@ -436,6 +436,36 @@ describe('IPC handlers', () => {
       expect(t.world.calls.at(-1)!.url).toBe('https://api.university.nawaablabs.com/api/v1/desktop/logout')
       // And it is fine when there is nothing.
       expect(await t.call(IPC.clearCredentials)).toEqual({ ok: true })
+    })
+
+    it('"Forget my details" removes the rest even when one step fails, and says so', async () => {
+      const t = build()
+      await t.call(IPC.saveCredentials, CREDS)
+      await t.history.add({ at: '2026-12-01T10:00:00.000Z', datasets: ['academics'], result: 'sent', coursesStored: 1, historyStored: false, rejected: 0, droppedFields: 0 })
+      vi.spyOn(t.account, 'signOut').mockRejectedValue(new Error('boom /private/path'))
+      const quiet = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      expect(await t.call(IPC.clearCredentials)).toMatchObject({ ok: false, error: 'failed' })
+      expect(await t.vault.load()).toBeNull()
+      expect(await t.history.list()).toEqual([])
+      expect(JSON.stringify(quiet.mock.calls)).not.toContain('/private/path')
+      quiet.mockRestore()
+    })
+
+    it('a state that cannot be built does not break the window: logged by name, skipped', async () => {
+      const t = build()
+      vi.spyOn(t.history, 'summary').mockRejectedValue(Object.assign(new Error('EACCES: /private/path'), { name: 'EACCES' }))
+      const quiet = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      const send = vi.fn()
+      sendStateToWindow(t.deps, send)
+      await vi.waitFor(() => expect(quiet).toHaveBeenCalled())
+      expect(send).not.toHaveBeenCalled()
+      expect(JSON.stringify(quiet.mock.calls)).toContain('EACCES')
+      expect(JSON.stringify(quiet.mock.calls)).not.toContain('/private/path')
+      quiet.mockRestore()
+      const ok = vi.fn()
+      vi.mocked(t.history.summary).mockRestore()
+      sendStateToWindow(t.deps, ok)
+      await vi.waitFor(() => expect(ok).toHaveBeenCalledWith(expect.objectContaining({ appVersion: '0.0.0-test' })))
     })
 
     it('"Forget my details" waits for a send or a sign-in in progress', async () => {

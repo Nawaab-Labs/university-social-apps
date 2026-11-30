@@ -81,6 +81,19 @@ export async function buildState(deps: IpcDeps): Promise<AppState> {
   }
 }
 
+/**
+ * Builds the state and hands it to `send`. A state that cannot be built (a file
+ * that cannot be read, say) is logged by error name only and skipped: the window
+ * keeps what it has and the app keeps working.
+ */
+export function sendStateToWindow(deps: IpcDeps, send: (state: AppState) => void): void {
+  buildState(deps)
+    .then(send)
+    .catch((error: unknown) => {
+      console.error('updating the window failed:', error instanceof Error ? error.name : 'unknown')
+    })
+}
+
 async function accountState(deps: IpcDeps, secureAvailable: boolean): Promise<AppState['account']> {
   // Without a keychain nothing is stored, so there is no session to look for.
   if (!secureAvailable) return { available: deps.account.available, user: null, busy: deps.account.signingIn ? 'signing_in' : deps.push.sending ? 'sending' : null }
@@ -168,10 +181,24 @@ export function createHandlers(deps: IpcDeps, broadcast: () => void): Record<str
       if (deps.scrape.running) return fail('scrape_running', 'A fetch is running. Cancel it first.')
       if (deps.push.sending) return fail('send_busy', 'A send is in progress. Wait for it to finish.')
       if (deps.account.signingIn) return fail('sign_in_busy', 'Sign-in is open. Cancel it first.')
-      await deps.vault.clear()
-      await rm(deps.diagnosticsDir, { recursive: true, force: true })
-      await deps.account.signOut()
-      await deps.history.clear()
+      // Each step on its own: one that fails (a locked file, no network) must not leave the others undone.
+      const steps: [string, () => Promise<unknown>][] = [
+        ['details', () => deps.vault.clear()],
+        ['diagnostics', () => rm(deps.diagnosticsDir, { recursive: true, force: true })],
+        ['sign-in', () => deps.account.signOut()],
+        ['history', () => deps.history.clear()],
+      ]
+      let failed = false
+      for (const [name, step] of steps) {
+        try {
+          await step()
+        } catch (error) {
+          failed = true
+          console.error(`forgetting details: the ${name} step failed:`, error instanceof Error ? error.name : 'unknown')
+        }
+      }
+      broadcast()
+      if (failed) return fail('failed', 'Some of your details could not be removed from this computer. Try again, and if it keeps happening, delete the app’s data folder yourself.')
       broadcast()
       return { ok: true }
     },

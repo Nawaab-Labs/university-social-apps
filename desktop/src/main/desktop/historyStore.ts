@@ -25,7 +25,7 @@ function cleanEntry(value: unknown): SendHistoryEntry | null {
   if (typeof value !== 'object' || value === null) return null
   const entry = value as Partial<SendHistoryEntry>
   if (typeof entry.at !== 'string' || Number.isNaN(new Date(entry.at).getTime())) return null
-  if (entry.result !== 'sent' && entry.result !== 'refused') return null
+  if (entry.result !== 'sent' && entry.result !== 'sent_unreadable' && entry.result !== 'refused') return null
   const datasets = cleanSelection(entry.datasets).filter(isPushableDataset)
   const clean: SendHistoryEntry = {
     at: new Date(entry.at).toISOString(),

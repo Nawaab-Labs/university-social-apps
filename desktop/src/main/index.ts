@@ -9,7 +9,7 @@ import { SendHistoryStore } from './desktop/historyStore'
 import { PushController } from './desktop/push'
 import { SessionStore } from './desktop/sessionStore'
 import { createBrowserOpener } from './google/browser'
-import { buildState, registerIpc } from './ipc'
+import { registerIpc, sendStateToWindow } from './ipc'
 import { ResultStore } from './resultStore'
 import { ScrapeController } from './scrapeController'
 import { scrape } from './scraper'
@@ -74,7 +74,7 @@ function main(): void {
 
       const broadcast = (): void => {
         if (!mainWindow || mainWindow.isDestroyed()) return
-        void buildState(deps).then((state) => mainWindow?.webContents.send(IPC.stateChanged, state))
+        sendStateToWindow(deps, (state) => mainWindow?.webContents.send(IPC.stateChanged, state))
       }
       // The student must be looking at the app to start a fetch or a send.
       const isWindowVisible = (): boolean => Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized())

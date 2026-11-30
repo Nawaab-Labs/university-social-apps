@@ -76,6 +76,12 @@ describe('SendHistoryStore', () => {
     expect((await store.list())[0]).not.toHaveProperty('refusal')
   })
 
+  it('holds a send whose answer could not be read', async () => {
+    const store = new SendHistoryStore(aesCipher(), file())
+    await store.add(entry(1, { result: 'sent_unreadable', coursesStored: 0, historyStored: false, rejected: 0 }))
+    expect((await store.list())[0]).toMatchObject({ result: 'sent_unreadable' })
+  })
+
   it('refuses an entry that is not one', async () => {
     const store = new SendHistoryStore(aesCipher(), file())
     await expect(store.add({ at: 'never' } as unknown as SendHistoryEntry)).rejects.toThrow(TypeError)

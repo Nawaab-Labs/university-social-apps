@@ -232,9 +232,22 @@ describe('sending', () => {
       expect(await t.history.list()).toEqual([])
     })
 
-    it('an answer the app cannot read: says the records may have been stored', async () => {
+    it('an answer the app cannot read: says the records may have been stored, and the history says it was sent', async () => {
       const t = await build({ answer: () => json(200, { hello: 'world' }) })
       expect(await t.controller.send(BOTH)).toMatchObject({ ok: false, error: 'failed', message: expect.stringMatching(/may have been stored/) })
+      expect(await t.history.list()).toEqual([
+        { at: '2026-12-01T10:00:00.000Z', datasets: ['academics', 'academic_history'], result: 'sent_unreadable', coursesStored: 0, historyStored: false, rejected: 0, droppedFields: 0 },
+      ])
+    })
+
+    it('401 still says "sign in again" when forgetting the session here fails', async () => {
+      const t = await build({ answer: () => json(401, { error: 'Sign in required' }) })
+      t.account.sessionEnded.mockRejectedValue(Object.assign(new Error('EACCES: /private/path'), { name: 'Error' }))
+      const quiet = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      expect(await t.controller.send(BOTH)).toMatchObject({ ok: false, error: 'session_ended', message: expect.stringMatching(/Sign in again/) })
+      expect(JSON.stringify(quiet.mock.calls)).not.toContain('/private/path')
+      quiet.mockRestore()
+      expect(t.controller.sending).toBe(false)
     })
 
     it('keeps the history even if it cannot be written, and still shows the answer', async () => {
