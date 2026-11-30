@@ -140,6 +140,7 @@ export type ActionError =
   // Sign-in and sending (DESK-09)
   | 'sign_in_unavailable'
   | 'sign_in_busy'
+  | 'send_busy'
   | 'sign_in_cancelled'
   | 'not_signed_in'
   | 'session_ended'
