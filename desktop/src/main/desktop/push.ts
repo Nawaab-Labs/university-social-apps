@@ -154,11 +154,12 @@ export class PushController {
     const asked = typeof request === 'object' && request !== null ? (request as { datasets?: unknown }).datasets : undefined
     const selection = cleanSelection(asked)
     if (selection.length === 0) return fail('nothing_selected', 'Tick at least one thing to send.')
-    if (!(await deps.cipher.isAvailable())) return fail('secure_storage_unavailable', 'This computer has no keychain, so the app has no stored records to send.')
 
+    // Claimed before the first await: a second click that arrives while this one is still starting must see it.
     this.busy = true
     deps.onChange()
     try {
+      if (!(await deps.cipher.isAvailable())) return fail('secure_storage_unavailable', 'This computer has no keychain, so the app has no stored records to send.')
       const token = await deps.account.token()
       if (!token) return fail('not_signed_in', 'Sign in first, then send.')
 
