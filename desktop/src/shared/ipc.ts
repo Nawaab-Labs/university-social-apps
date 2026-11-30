@@ -22,6 +22,11 @@ export const IPC = {
   getResults: 'results:get',
   deleteLocalData: 'results:delete',
   setDiagnostics: 'settings:set-diagnostics',
+  signIn: 'account:sign-in',
+  cancelSignIn: 'account:cancel-sign-in',
+  signOut: 'account:sign-out',
+  sendRecords: 'send:records',
+  getSendHistory: 'send:get-history',
 } as const
 
 export type ChromeStatus =
@@ -120,6 +125,8 @@ export interface AppState {
   stored: Record<DatasetName, string | null>
   scrape: ScrapeStatus
   settings: AppSettings
+  account: AccountState
+  send: SendState
 }
 
 export type ActionResult<T extends object = object> =
@@ -241,4 +248,9 @@ export interface DesktopApi {
   getResults(): Promise<StoredResults>
   deleteLocalData(): Promise<ActionResult>
   setDiagnostics(on: boolean): Promise<ActionResult>
+  signIn(): Promise<ActionResult>
+  cancelSignIn(): Promise<ActionResult>
+  signOut(): Promise<ActionResult<{ serverNotified: boolean }>>
+  sendRecords(request: SendRequest): Promise<ActionResult<{ outcome: SendOutcome }>>
+  getSendHistory(): Promise<SendHistoryEntry[]>
 }

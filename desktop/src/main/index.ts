@@ -1,12 +1,19 @@
-import { app, BrowserWindow, safeStorage, type Tray } from 'electron'
+import { app, BrowserWindow, safeStorage, shell, type Tray } from 'electron'
 import { join } from 'node:path'
 import { findChrome } from './chrome'
 import { ChromeSession } from './chromeSession'
 import { CredentialVault } from './credentials'
+import { AccountController } from './desktop/account'
+import { clientPlatform } from './desktop/api'
+import { SendHistoryStore } from './desktop/historyStore'
+import { PushController } from './desktop/push'
+import { SessionStore } from './desktop/sessionStore'
+import { createBrowserOpener } from './google/browser'
 import { buildState, registerIpc } from './ipc'
 import { ResultStore } from './resultStore'
 import { ScrapeController } from './scrapeController'
 import { scrape } from './scraper'
+import { LIBRARY_VERSION } from './scraper/version'
 import { createSafeStorageCipher } from './secureStorage'
 import { SettingsStore } from './settings'
 import { createTray } from './tray'
@@ -62,11 +69,15 @@ function main(): void {
       const store = new ResultStore({ cipher, filePath: join(userData, 'results.bin') })
       const settings = new SettingsStore(join(userData, 'settings.json'))
       const diagnosticsDir = join(userData, 'diagnostics')
+      const sessions = new SessionStore(cipher, join(userData, 'desktop-session.bin'))
+      const history = new SendHistoryStore(cipher, join(userData, 'send-history.bin'))
 
       const broadcast = (): void => {
         if (!mainWindow || mainWindow.isDestroyed()) return
         void buildState(deps).then((state) => mainWindow?.webContents.send(IPC.stateChanged, state))
       }
+      // The student must be looking at the app to start a fetch or a send.
+      const isWindowVisible = (): boolean => Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized())
       const chrome = new ChromeSession(undefined, broadcast)
       const scrapeController = new ScrapeController({
         scrape,
@@ -75,18 +86,46 @@ function main(): void {
         settings,
         cipher,
         findChrome,
-        // The student must be looking at the app to start a fetch.
-        isWindowVisible: () => Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized()),
+        isWindowVisible,
         diagnosticsDir,
         onChange: broadcast,
         // The portal wants a code: make sure the student sees the window.
         onCodeNeeded: showWindow,
       })
-      const deps = { appVersion: app.getVersion(), cipher, vault, store, chrome, scrape: scrapeController, settings, diagnosticsDir }
+      // Requests to Better University and Google are made here, in the main process; the window cannot reach the network.
+      const request = (url: string, init: RequestInit): Promise<Response> => fetch(url, init)
+      const account = new AccountController({
+        // Set at build time; empty in a build made without the Google client (sign-in is then unavailable).
+        google: { clientId: __GOOGLE_DESKTOP_CLIENT_ID__, clientSecret: __GOOGLE_DESKTOP_CLIENT_SECRET__ },
+        fetch: request,
+        openUrl: createBrowserOpener((url) => shell.openExternal(url)),
+        sessions,
+        cipher,
+        appVersion: app.getVersion(),
+        platform: clientPlatform(),
+        onChange: broadcast,
+      })
+      const push = new PushController({
+        account,
+        store,
+        settings,
+        history,
+        cipher,
+        fetch: request,
+        appVersion: app.getVersion(),
+        platform: clientPlatform(),
+        libraryVersion: LIBRARY_VERSION,
+        isWindowVisible,
+        scrapeRunning: () => scrapeController.running,
+        onChange: broadcast,
+      })
+      const deps = { appVersion: app.getVersion(), cipher, vault, store, chrome, scrape: scrapeController, settings, diagnosticsDir, account, push, history }
       registerIpc(deps, broadcast, () => mainWindow)
 
       app.on('before-quit', (event) => {
         quitting = true
+        // An open sign-in stops listening on its local address.
+        if (account.signingIn) account.cancelSignIn()
         if ((chrome.running || scrapeController.running) && !chromeClosedForQuit) {
           event.preventDefault()
           chromeClosedForQuit = true
