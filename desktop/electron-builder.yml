@@ -1,7 +1,9 @@
-# Test builds (DESK-12): unsigned installers published by the "Desktop test
-# build" workflow. `npm run package:dir` still makes just the app bundle (the
-# --dir flag overrides the targets below). Notarization, a real signing
-# identity, an app icon and auto-update arrive with DESK-10.
+# Release builds (DESK-10, DESK-12): the "Desktop test build" workflow signs the
+# macOS app with the Developer ID Application certificate (CSC_LINK) and has
+# Apple notarize it (APPLE_API_KEY, APPLE_API_KEY_ID, APPLE_API_ISSUER). The
+# scripts in package.json that must not touch a certificate (`package:dir`,
+# `package:mac:adhoc`) override identity, hardened runtime and notarization
+# on the command line. An app icon and auto-update are still to come.
 appId: com.nawaablabs.university.desktop
 productName: Better University
 directories:
@@ -15,12 +17,12 @@ files:
 artifactName: Better-University-${version}-${os}-${arch}.${ext}
 mac:
   category: public.app-category.education
-  # No Apple certificate yet: ad-hoc sign ("-"), so Apple-silicon Macs will run
-  # the app once the quarantine flag is removed. This is not notarization.
-  identity: "-"
-  # Hardened runtime plus an ad-hoc signature needs an entitlement for library
-  # validation; the test builds simply turn the hardened runtime off.
-  hardenedRuntime: false
+  # No `identity`: electron-builder takes the one in the CSC_LINK certificate.
+  hardenedRuntime: true
+  gatekeeperAssess: false
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+  notarize: true
   target:
     - dmg
     - zip

@@ -155,16 +155,40 @@ sign in; without the secrets the build still works and has no sign-in.
 
 The "Desktop test build" workflow checks that the tag and `package.json` agree
 and that the tagged commit is on `main` (it fails if not), runs lint, typecheck and tests, builds on one macOS
-and one Linux runner, then creates the pre-release. Allow about 15 minutes. It
+and one Linux runner, then creates the pre-release. Allow about 15 minutes, longer while Apple notarizes. It
 runs only on a `desktop-v*` tag push; "Run workflow" in the Actions tab builds
 everything without publishing, and keeps the files for 7 days as workflow
 artifacts.
 
-The macOS app is ad-hoc signed, not signed with an Apple certificate and not
-notarized. After installing, either right-click it and choose **Open**, or run
-`xattr -dr com.apple.quarantine "/Applications/Better University.app"`. Signed
-and notarized builds and auto-update are DESK-10
+### Signing and notarization (macOS)
+
+A tag build signs the macOS app with Nawaab Labs' Developer ID Application
+certificate and has Apple notarize it, then checks the result (`codesign`,
+`stapler validate`, `spctl` must say `Notarized Developer ID`) before anything is
+published. Students open it with no right-click or Terminal step. A tag build
+with a missing secret fails; it never falls back to an unsigned app. A manual
+"Run workflow" build is ad-hoc signed and never sees the secrets.
+
+Repository secrets (Settings, Secrets and variables, Actions):
+
+| Secret | What it is |
+| --- | --- |
+| `MAC_CERT_P12` | The Developer ID Application certificate and its private key, exported as `.p12` and base64-encoded |
+| `MAC_CERT_PASSWORD` | The password chosen when exporting the `.p12` |
+| `APPLE_API_KEY_P8` | The App Store Connect API key file (`AuthKey_<id>.p8`), Developer role |
+| `APPLE_API_KEY_ID` | That key's Key ID |
+| `APPLE_API_ISSUER` | The Issuer ID shown above the key list in App Store Connect |
+
+Locally, `npm run package:dir -w desktop` and `package:mac:adhoc` ignore any
+certificate; `package:mac` signs and notarizes and needs `CSC_LINK`,
+`CSC_KEY_PASSWORD`, `APPLE_API_KEY` (a path), `APPLE_API_KEY_ID` and
+`APPLE_API_ISSUER`. The hardened runtime and its two entitlements (the ones
+Electron's JavaScript engine needs) are in `desktop/build/entitlements.mac.plist`.
+
+Windows signing, auto-update and an app icon are still open in DESK-10
 ([Nawaab-Labs/better-university#476](https://github.com/Nawaab-Labs/better-university/issues/476)).
+Before this repository goes public, move the five secrets into a GitHub
+environment limited to `desktop-v*` tags so nothing else can read them.
 
 Homebrew distribution is planned as DESK-13
 ([Nawaab-Labs/better-university#489](https://github.com/Nawaab-Labs/better-university/issues/489)),
