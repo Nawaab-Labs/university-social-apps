@@ -59,13 +59,14 @@ export class AccountController {
     if (!this.available) return fail('sign_in_unavailable', 'Sign-in is not available in this build of the app.')
     if (this.attempt) return fail('sign_in_busy', 'Sign-in is already open in your browser. Finish it there, or cancel it here.')
     if (this.signingOut) return fail('sign_in_busy', 'Signing out. Try again in a moment.')
-    if (!(await this.deps.cipher.isAvailable())) {
-      return fail('secure_storage_unavailable', 'This computer has no keychain to keep your sign-in safely.')
-    }
+    // Claimed before the first await, so a second click cannot open a second listener and browser tab.
     const attempt = new AbortController()
     this.attempt = attempt
     this.deps.onChange()
     try {
+      if (!(await this.deps.cipher.isAvailable())) {
+        return fail('secure_storage_unavailable', 'This computer has no keychain to keep your sign-in safely.')
+      }
       const result = await signInWithGoogle(
         {
           google: this.deps.google,
@@ -85,7 +86,8 @@ export class AccountController {
       console.error('sign-in failed:', error instanceof Error ? error.name : 'unknown')
       return fail('failed', 'Sign-in did not work. Try again.')
     } finally {
-      this.attempt = null
+      // Only this call's own claim: never someone else's.
+      if (this.attempt === attempt) this.attempt = null
       this.deps.onChange()
     }
   }

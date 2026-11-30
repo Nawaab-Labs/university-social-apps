@@ -117,6 +117,19 @@ describe('sending', () => {
       expect(t.fetchImpl).not.toHaveBeenCalled()
     })
 
+    it('there is no other send, even one that arrives in the same instant (a double click)', async () => {
+      const t = await build()
+      const [first, second] = await Promise.all([t.controller.send(BOTH), t.controller.send(BOTH)])
+      expect([first.ok, second.ok].sort()).toEqual([false, true])
+      expect([first, second].find((r) => !r.ok)).toMatchObject({ error: 'send_busy' })
+      expect(t.fetchImpl).toHaveBeenCalledTimes(1)
+      expect(await t.history.list()).toHaveLength(1)
+      expect(t.controller.sending).toBe(false)
+      // And one after it finished is a new send.
+      expect(await t.controller.send(BOTH)).toMatchObject({ ok: true })
+      expect(t.fetchImpl).toHaveBeenCalledTimes(2)
+    })
+
     it('the student is signed in', async () => {
       const t = await build({ signedIn: false })
       expect(await t.controller.send(BOTH)).toMatchObject({ ok: false, error: 'not_signed_in', message: expect.stringMatching(/Sign in/) })

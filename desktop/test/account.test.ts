@@ -117,6 +117,30 @@ describe('AccountController', () => {
     expect((await t.account.state(false)).busy).toBeNull()
   })
 
+  it('opens one sign-in for two clicks in the same instant, and Cancel stops that one', async () => {
+    const world = fakeWorld({ browser: async () => undefined })
+    const t = build({ world })
+    const first = t.account.signIn()
+    const second = t.account.signIn()
+    expect(await second).toMatchObject({ ok: false, error: 'sign_in_busy' })
+    // The refused click must not have disturbed the first sign-in.
+    expect(t.account.signingIn).toBe(true)
+    await vi.waitFor(() => expect(world.openUrl).toHaveBeenCalledTimes(1))
+    expect(t.account.cancelSignIn()).toEqual({ ok: true })
+    expect(await first).toMatchObject({ ok: false, error: 'sign_in_cancelled' })
+    expect(world.openUrl).toHaveBeenCalledTimes(1)
+    expect(t.account.signingIn).toBe(false)
+  })
+
+  it('can be cancelled before the keychain check has answered', async () => {
+    const world = fakeWorld()
+    const t = build({ world })
+    const run = t.account.signIn()
+    expect(t.account.cancelSignIn()).toEqual({ ok: true })
+    expect(await run).toMatchObject({ ok: false, error: 'sign_in_cancelled' })
+    expect(world.openUrl).not.toHaveBeenCalled()
+  })
+
   it('can be cancelled, and nothing is kept', async () => {
     const world = fakeWorld({ browser: async () => undefined })
     const t = build({ world })
