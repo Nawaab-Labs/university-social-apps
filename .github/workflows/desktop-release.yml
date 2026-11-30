@@ -91,6 +91,11 @@ jobs:
           ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
       - name: Build the app (arm64 and x64, dmg and zip)
         run: npm run package:mac -w desktop
+        # The Google "Desktop app" client for sign-in (DESK-09). Only this step sees them; the build
+        # puts them in the app's main process, and a build without them has no sign-in.
+        env:
+          GOOGLE_DESKTOP_CLIENT_ID: ${{ secrets.GOOGLE_DESKTOP_CLIENT_ID }}
+          GOOGLE_DESKTOP_CLIENT_SECRET: ${{ secrets.GOOGLE_DESKTOP_CLIENT_SECRET }}
       - name: Check the ad-hoc signature
         run: |
           for app in desktop/dist/mac/*.app desktop/dist/mac-arm64/*.app; do
@@ -124,6 +129,11 @@ jobs:
           ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
       - name: Build the app (AppImage and deb)
         run: npm run package:linux -w desktop
+        # The Google "Desktop app" client for sign-in (DESK-09). Only this step sees them; the build
+        # puts them in the app's main process, and a build without them has no sign-in.
+        env:
+          GOOGLE_DESKTOP_CLIENT_ID: ${{ secrets.GOOGLE_DESKTOP_CLIENT_ID }}
+          GOOGLE_DESKTOP_CLIENT_SECRET: ${{ secrets.GOOGLE_DESKTOP_CLIENT_SECRET }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-linux
