@@ -2,8 +2,9 @@ name: Desktop test build
 
 # Test builds of the desktop app (DESK-12), published as a GitHub pre-release.
 # A tag build signs the macOS app with the Developer ID Application certificate
-# and has Apple notarize it (DESK-10). A manual run builds ad-hoc signed files
-# that never see the signing secrets.
+# and has Apple notarize it (DESK-10); that job runs in the "desktop-release"
+# environment, which holds the signing secrets and only accepts desktop-v* tags.
+# A manual run builds ad-hoc signed files in a job with no environment.
 #
 # Runs only when a `desktop-v*` tag is pushed, so a normal push never spends
 # macOS minutes (10x while this repo is private). "Run workflow" in the Actions
@@ -70,6 +71,11 @@ jobs:
         run: npm test
 
   build-macos:
+    # Tag builds only. The job runs in the "desktop-release" environment, which
+    # only desktop-v* tags may use and which holds the five signing secrets, so no
+    # other branch, pull request or manual run can read them.
+    if: github.ref_type == 'tag'
+    environment: desktop-release
     needs: check
     # The expensive one: a single job builds both Mac architectures. Notarization
     # waits on Apple, usually a few minutes and sometimes much longer.
@@ -91,7 +97,6 @@ jobs:
       # signing secrets exist only in the two steps below; a manual run falls to
       # the ad-hoc build, which has none.
       - name: The signing secrets must be set
-        if: github.ref_type == 'tag'
         env:
           MAC_CERT_P12: ${{ secrets.MAC_CERT_P12 }}
           MAC_CERT_PASSWORD: ${{ secrets.MAC_CERT_PASSWORD }}
@@ -108,7 +113,6 @@ jobs:
             exit 1
           fi
       - name: Build, sign and notarize the app (arm64 and x64, dmg and zip)
-        if: github.ref_type == 'tag'
         run: |
           # The App Store Connect key must be a file for notarization; it lives in the
           # runner's temp folder for this step only.
@@ -128,7 +132,6 @@ jobs:
           GOOGLE_DESKTOP_CLIENT_ID: ${{ secrets.GOOGLE_DESKTOP_CLIENT_ID }}
           GOOGLE_DESKTOP_CLIENT_SECRET: ${{ secrets.GOOGLE_DESKTOP_CLIENT_SECRET }}
       - name: Check the signature and the notarization
-        if: github.ref_type == 'tag'
         run: |
           for app in desktop/dist/mac/*.app desktop/dist/mac-arm64/*.app; do
             echo "== $app"
@@ -145,8 +148,39 @@ jobs:
             grep -q 'source=Notarized Developer ID' <<<"$verdict"
             echo "$app is signed and notarized"
           done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-macos
+          path: |
+            desktop/dist/*.dmg
+            desktop/dist/*.zip
+          retention-days: 7
+          if-no-files-found: error
+
+  build-macos-adhoc:
+    # A manual run: ad-hoc signed, no environment, no signing secrets.
+    if: github.ref_type != 'tag'
+    needs: check
+    # The expensive one: a single job builds both Mac architectures. Notarization
+    # waits on Apple, usually a few minutes and sometimes much longer.
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      # electron-builder downloads the arm64 and x64 Electron builds itself.
+      - run: npm ci
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      # Tag builds only (the check job already made sure the tag is on main). The
+      # signing secrets exist only in the two steps below; a manual run falls to
+      # the ad-hoc build, which has none.
       - name: Build the app, ad-hoc signed (arm64 and x64, dmg and zip)
-        if: github.ref_type != 'tag'
         run: npm run package:mac:adhoc -w desktop
         env:
           # No certificate may be picked up from the runner's keychain.
@@ -154,7 +188,6 @@ jobs:
           GOOGLE_DESKTOP_CLIENT_ID: ${{ secrets.GOOGLE_DESKTOP_CLIENT_ID }}
           GOOGLE_DESKTOP_CLIENT_SECRET: ${{ secrets.GOOGLE_DESKTOP_CLIENT_SECRET }}
       - name: Check the ad-hoc signature
-        if: github.ref_type != 'tag'
         run: |
           for app in desktop/dist/mac/*.app desktop/dist/mac-arm64/*.app; do
             codesign --verify --deep --strict "$app"
