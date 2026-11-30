@@ -1,6 +1,6 @@
 import type { AcademicHistory, Academics, DatasetMap, PushableDataset } from '../../shared/datasets'
 import type { ActionResult, SendHistoryEntry, SendOutcome, SendRejection } from '../../shared/ipc'
-import { bodyBytes, buildParts, MAX_PUSH_BYTES, MAX_SCRAPED_AT_AGE_MS, type PushParts } from '../../shared/pushBody'
+import { bodyBytes, buildParts, leftOutTotal, MAX_PUSH_BYTES, MAX_SCRAPED_AT_AGE_MS, type LeftOut, type PushParts } from '../../shared/pushBody'
 import { cleanSelection } from '../settings'
 import { SecureStorageDecryptError } from '../secureStorage'
 import { errorCodeOf, NetworkError, postAcademics, type ClientPlatform, type FetchLike } from './api'
@@ -27,7 +27,7 @@ interface Stored<T> {
   value: T
 }
 
-export type BuildResult = { ok: true; body: PushBody } | ({ ok: false } & Failure)
+export type BuildResult = { ok: true; body: PushBody; leftOut: LeftOut } | ({ ok: false } & Failure)
 
 const DATASET_WORDS: Record<PushableDataset, string> = {
   academics: 'attendance and CIE marks',
@@ -65,7 +65,7 @@ export function buildPushBody(input: BuildInput): BuildResult {
     return { ok: false, error: 'data_too_old', message: `Your ${DATASET_WORDS[tooOld]} were fetched more than seven days ago, and the server does not take records that old. Fetch them again, then send.` }
   }
 
-  const parts = buildParts(chosen, { academics: input.data.academics?.value, academic_history: input.data.academic_history?.value })
+  const { parts, leftOut } = buildParts(chosen, { academics: input.data.academics?.value, academic_history: input.data.academic_history?.value })
   const body: PushBody = {
     schema_version: 1,
     // A clock set back after a fetch must not make the records look newer than now.
@@ -76,7 +76,7 @@ export function buildPushBody(input: BuildInput): BuildResult {
   if (bodyBytes(body) > MAX_PUSH_BYTES) {
     return { ok: false, error: 'too_large', message: 'Your records are too large to send in one go. Nothing was sent.' }
   }
-  return { ok: true, body }
+  return { ok: true, body, leftOut }
 }
 
 // ---- the server's answer ----------------------------------------------------
@@ -86,7 +86,7 @@ const safeText = (value: unknown, max: number): string | null =>
   typeof value === 'string' && value.length > 0 && value.length <= max ? value.replace(/[^A-Za-z0-9_.[\]-]/g, '?') : null
 
 /** Reads a 200 answer into what the window shows. Null when it is not the answer we expect. */
-export function parseSendAnswer(body: unknown, datasets: PushableDataset[]): SendOutcome | null {
+export function parseSendAnswer(body: unknown, datasets: PushableDataset[], leftOut: LeftOut): SendOutcome | null {
   if (typeof body !== 'object' || body === null) return null
   const answer = body as { received_at?: unknown; stored?: unknown; rejected?: unknown; dropped_fields?: unknown }
   const stored = answer.stored
@@ -107,7 +107,7 @@ export function parseSendAnswer(body: unknown, datasets: PushableDataset[]): Sen
   })
   const droppedFields = Array.isArray(answer.dropped_fields) ? answer.dropped_fields.slice(0, 25).flatMap((name) => safeText(name, 64) ?? []) : []
   const receivedAt = typeof answer.received_at === 'string' && !Number.isNaN(new Date(answer.received_at).getTime()) ? new Date(answer.received_at).toISOString() : new Date().toISOString()
-  return { receivedAt, datasets, storedCourses, historyStored, rejected, droppedFields }
+  return { receivedAt, datasets, storedCourses, historyStored, rejected, droppedFields, leftOut }
 }
 
 // ---- the controller ---------------------------------------------------------
@@ -190,10 +190,10 @@ export class PushController {
       }
 
       if (answer.status === 200) {
-        const outcome = parseSendAnswer(answer.body, selection)
+        const outcome = parseSendAnswer(answer.body, selection, built.leftOut)
         if (!outcome) {
           // The server took the request and answered 200: it was sent, whatever the answer said.
-          await this.record({ at: now.toISOString(), datasets: selection, result: 'sent_unreadable', coursesStored: 0, historyStored: false, rejected: 0, droppedFields: 0 })
+          await this.record({ at: now.toISOString(), datasets: selection, result: 'sent_unreadable', coursesStored: 0, historyStored: false, rejected: 0, droppedFields: 0, leftOut: leftOutTotal(built.leftOut) })
           return fail('failed', 'Better University answered, but the app could not read the answer. Your records may have been stored: check in the mobile app.')
         }
         await this.record({
@@ -204,6 +204,7 @@ export class PushController {
           historyStored: outcome.historyStored,
           rejected: outcome.rejected.length,
           droppedFields: outcome.droppedFields.length,
+          leftOut: leftOutTotal(outcome.leftOut),
         })
         return { ok: true, outcome }
       }
@@ -226,6 +227,7 @@ export class PushController {
           historyStored: false,
           rejected: 0,
           droppedFields: 0,
+          leftOut: leftOutTotal(built.leftOut),
           refusal: refusal && shortCode(refusal) ? refusal : 'refused',
         })
       }

@@ -13,6 +13,7 @@ const entry = (n: number, extra: Partial<SendHistoryEntry> = {}): SendHistoryEnt
   historyStored: true,
   rejected: 1,
   droppedFields: 0,
+  leftOut: 0,
   ...extra,
 })
 

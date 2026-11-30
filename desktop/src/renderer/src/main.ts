@@ -1,6 +1,6 @@
 import { PUSHABLE_DATASETS, type AcademicHistory, type Academics, type FeeProfile, type PushableDataset } from '../../shared/datasets'
 import type { AppState, DesktopApi, LastScrape, ScrapeStatus, SecondFactorType, SendHistoryEntry, SendOutcome, StepId, StepProgress, StoredResults } from '../../shared/ipc'
-import { buildParts, summarizeParts } from '../../shared/pushBody'
+import { buildParts, describeLeftOut, leftOutTotal, summarizeParts } from '../../shared/pushBody'
 
 declare global {
   interface Window {
@@ -481,19 +481,24 @@ function plural(count: number, one: string, many = `${one}s`): string {
 }
 
 /** What is stored for each sendable data set, in the same counts the send will hold; null when nothing is stored. */
-function whatWillBeSent(): Record<PushableDataset, { savedAt: string; text: string } | null> {
+function whatWillBeSent(): Record<PushableDataset, { savedAt: string; text: string; note: string } | null> {
   const stored = {
     academics: results?.academics ?? null,
     academic_history: results?.academic_history ?? null,
   }
-  const parts = buildParts(PUSHABLE_DATASETS, { academics: stored.academics?.value ?? null, academic_history: stored.academic_history?.value ?? null })
-  const summary = summarizeParts(parts)
+  // Each set on its own, so the "left out" note belongs to the box it is shown in.
+  const academics = buildParts(['academics'], { academics: stored.academics?.value ?? null })
+  const history = buildParts(['academic_history'], { academic_history: stored.academic_history?.value ?? null })
+  const note = (left: Parameters<typeof describeLeftOut>[0]): string =>
+    leftOutTotal(left) > 0 ? ` The app will leave out ${describeLeftOut(left).join(', ')}, which the server would refuse.` : ''
+  const summary = { academics: summarizeParts(academics.parts).academics, academicHistory: summarizeParts(history.parts).academicHistory }
   return {
     academics:
       stored.academics && summary.academics
         ? {
             savedAt: stored.academics.savedAt,
             text: `${plural(summary.academics.courses, 'course')}${summary.academics.courseCodes.length > 0 ? ` (${summary.academics.courseCodes.join(', ')})` : ''}, ${plural(summary.academics.attendanceRecords, 'attendance entry', 'attendance entries')}, ${plural(summary.academics.cieMarks, 'CIE mark')}`,
+            note: note(academics.leftOut),
           }
         : null,
     academic_history:
@@ -501,6 +506,7 @@ function whatWillBeSent(): Record<PushableDataset, { savedAt: string; text: stri
         ? {
             savedAt: stored.academic_history.savedAt,
             text: `${plural(summary.academicHistory.sessions, 'exam session')}, ${plural(summary.academicHistory.sessionCourses, 'course result')}, ${plural(summary.academicHistory.backlogs, 'backlog')}`,
+            note: note(history.leftOut),
           }
         : null,
   }
@@ -521,6 +527,9 @@ function sendOutcomeView(outcome: SendOutcome): HTMLElement {
           h('p', {}, `Not stored (${outcome.rejected.length}):`),
           h('ul', { class: 'issues' }, ...outcome.rejected.map((r) => h('li', {}, `${r.kind === 'course' ? (r.courseCode ?? 'A course') : 'Exam history'}: ${r.message}`))),
         )
+      : null,
+    leftOutTotal(outcome.leftOut) > 0
+      ? h('p', { class: 'muted' }, `Left out by the app before sending, because the server would have refused the whole send: ${describeLeftOut(outcome.leftOut).join(', ')}.`)
       : null,
     outcome.droppedFields.length > 0
       ? h('p', { class: 'muted' }, `The server ignored these fields it does not use: ${outcome.droppedFields.join(', ')}.`)
@@ -553,7 +562,7 @@ function sendCard(state: AppState): HTMLElement {
         'label',
         { class: 'checkbox' },
         box,
-        h('span', {}, h('strong', {}, SEND_LABELS[name]), info ? ` — ${info.text}. Fetched ${time(info.savedAt)}.` : ' — nothing fetched yet.'),
+        h('span', {}, h('strong', {}, SEND_LABELS[name]), info ? ` — ${info.text}. Fetched ${time(info.savedAt)}.${info.note}` : ' — nothing fetched yet.'),
       ),
     )
   }
@@ -612,7 +621,7 @@ function historyCard(): HTMLElement {
             h('td', {}, time(entry.at)),
             h('td', {}, entry.datasets.map((name) => SEND_LABELS[name]).join(', ')),
             h('td', { class: 'num' }, entry.result === 'refused' ? 'Refused' : entry.result === 'sent_unreadable' ? 'Sent, answer not readable' : `${plural(entry.coursesStored, 'course')}${entry.historyStored ? ' + exam history' : ''}`),
-            h('td', { class: 'num' }, entry.result === 'sent' ? String(entry.rejected) : '–'),
+            h('td', { class: 'num' }, `${entry.result === 'sent' ? String(entry.rejected) : '–'}${entry.leftOut > 0 ? ` (+${entry.leftOut} left out by the app)` : ''}`),
           ),
         ),
       ),

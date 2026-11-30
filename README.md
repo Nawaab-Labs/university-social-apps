@@ -78,7 +78,12 @@ Sending is optional and is always your click. The design is
    has.
 3. **Send** works only while the window is showing, needs a sign-in and at least
    one tick, and shows the server's answer: what was stored, what was not (with
-   the reason), and any fields it ignored. A rate limit (one send a minute, six
+   the reason), and any fields it ignored. The app also checks the server's
+   limits itself (50 courses, 2000 attendance entries a course, 50 CIE marks,
+   30 exam sessions, text lengths, number ranges): one bad value would get the
+   whole send refused, so a row that cannot be made valid is left out and a
+   single bad value is sent as unknown. It tells you how many, before and after
+   sending, and keeps the count in the history. A rate limit (one send a minute, six
    an hour), a sign-in that has ended, and "sending is switched off" each get a
    plain message. Everything you send is your own report: the server shows it
    only to you, marked "From your computer".

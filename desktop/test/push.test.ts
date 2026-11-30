@@ -7,6 +7,7 @@ import { SettingsStore } from '../src/main/settings'
 import { aesCipher, useTempDir } from './helpers'
 import { sampleAcademicHistory, sampleAcademics } from './fixtures'
 import { json, SESSION_TOKEN } from './googleHelpers'
+import { emptyLeftOut } from '../src/shared/pushBody'
 
 const OK_ANSWER = {
   received_at: '2026-12-01T10:00:05.000Z',
@@ -73,6 +74,7 @@ describe('sending', () => {
         historyStored: true,
         rejected: [{ kind: 'course', courseCode: 'XX102', reason: 'unknown_offering', message: expect.stringMatching(/do not have this course/) }],
         droppedFields: ['academics.courses[].extra'],
+        leftOut: emptyLeftOut(),
       },
     })
     expect(t.requests).toHaveLength(1)
@@ -94,11 +96,25 @@ describe('sending', () => {
     expect((await t.settings.get()).sendSelection).toEqual(['academic_history'])
   })
 
+  it('leaves out what the server would refuse the whole send for, and reports it as counts in the answer and the history', async () => {
+    const t = await build()
+    const odd = sampleAcademics()
+    odd.courses.push({ course_code: '', sem_id: 1 })
+    odd.courses[0]!.attendance!.records.push({ date: 'not-a-date', time_slot: null, status: 'Present' })
+    await t.store.save('academics', odd)
+    const result = await t.controller.send({ datasets: ['academics'] })
+    expect(result).toMatchObject({ ok: true, outcome: { leftOut: { courses: 1, attendanceRows: 1, cieRows: 0, valuesCleared: 0 } } })
+    const sent = JSON.parse(String(t.requests[0]!.init.body)) as { academics: { courses: { course_code: string }[] } }
+    expect(sent.academics.courses.map((c) => c.course_code)).toEqual(['XX101', 'XX102'])
+    expect(JSON.stringify(sent)).not.toContain('not-a-date')
+    expect((await t.history.list())[0]).toMatchObject({ result: 'sent', leftOut: 2 })
+  })
+
   it('writes a history line with counts only', async () => {
     const t = await build()
     await t.controller.send(BOTH)
     expect(await t.history.list()).toEqual([
-      { at: '2026-12-01T10:00:00.000Z', datasets: ['academics', 'academic_history'], result: 'sent', coursesStored: 1, historyStored: true, rejected: 1, droppedFields: 1 },
+      { at: '2026-12-01T10:00:00.000Z', datasets: ['academics', 'academic_history'], result: 'sent', coursesStored: 1, historyStored: true, rejected: 1, droppedFields: 1, leftOut: 0 },
     ])
   })
 
@@ -197,7 +213,7 @@ describe('sending', () => {
       const t = await build({ answer: () => json(422, { error: 'identity_fields_not_accepted', fields: ['usn'] }) })
       expect(await t.controller.send(BOTH)).toMatchObject({ ok: false, error: 'refused', message: expect.stringMatching(/bug/) })
       expect(await t.history.list()).toEqual([
-        { at: '2026-12-01T10:00:00.000Z', datasets: ['academics', 'academic_history'], result: 'refused', coursesStored: 0, historyStored: false, rejected: 0, droppedFields: 0, refusal: 'identity_fields_not_accepted' },
+        { at: '2026-12-01T10:00:00.000Z', datasets: ['academics', 'academic_history'], result: 'refused', coursesStored: 0, historyStored: false, rejected: 0, droppedFields: 0, leftOut: 0, refusal: 'identity_fields_not_accepted' },
       ])
     })
 
@@ -236,7 +252,7 @@ describe('sending', () => {
       const t = await build({ answer: () => json(200, { hello: 'world' }) })
       expect(await t.controller.send(BOTH)).toMatchObject({ ok: false, error: 'failed', message: expect.stringMatching(/may have been stored/) })
       expect(await t.history.list()).toEqual([
-        { at: '2026-12-01T10:00:00.000Z', datasets: ['academics', 'academic_history'], result: 'sent_unreadable', coursesStored: 0, historyStored: false, rejected: 0, droppedFields: 0 },
+        { at: '2026-12-01T10:00:00.000Z', datasets: ['academics', 'academic_history'], result: 'sent_unreadable', coursesStored: 0, historyStored: false, rejected: 0, droppedFields: 0, leftOut: 0 },
       ])
     })
 
@@ -291,6 +307,7 @@ describe('reading the server\'s answer', () => {
         dropped_fields: ['a.b[]', 'x'.repeat(100), 3, 'evil name<script>'],
       },
       ['academics'],
+      emptyLeftOut(),
     )
     expect(outcome).toEqual({
       receivedAt: '2026-12-01T10:00:05.000Z',
@@ -302,12 +319,13 @@ describe('reading the server\'s answer', () => {
         { kind: 'course', courseCode: 'XX2', reason: 'unknown', message: 'The server did not store this.' },
       ],
       droppedFields: ['a.b[]', 'evil?name?script?'],
+      leftOut: emptyLeftOut(),
     })
   })
 
   it('refuses anything that is not the answer shape', () => {
     for (const body of [null, 'x', [], {}, { stored: {}, rejected: [] }, { stored: { course_records: [], academic_history: 'yes' }, rejected: [] }, { stored: { course_records: [], academic_history: true }, rejected: 'no' }]) {
-      expect(parseSendAnswer(body, ['academics'])).toBeNull()
+      expect(parseSendAnswer(body, ['academics'], emptyLeftOut())).toBeNull()
     }
   })
 })
