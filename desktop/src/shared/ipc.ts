@@ -224,7 +224,8 @@ export interface SendHistoryEntry {
   /** ISO time. */
   at: string
   datasets: PushableDataset[]
-  result: 'sent' | 'refused'
+  /** `sent_unreadable`: the server answered 200, and the app could not read what it said. */
+  result: 'sent' | 'sent_unreadable' | 'refused'
   coursesStored: number
   historyStored: boolean
   /** Courses and history parts the server skipped. */

@@ -192,6 +192,8 @@ export class PushController {
       if (answer.status === 200) {
         const outcome = parseSendAnswer(answer.body, selection)
         if (!outcome) {
+          // The server took the request and answered 200: it was sent, whatever the answer said.
+          await this.record({ at: now.toISOString(), datasets: selection, result: 'sent_unreadable', coursesStored: 0, historyStored: false, rejected: 0, droppedFields: 0 })
           return fail('failed', 'Better University answered, but the app could not read the answer. Your records may have been stored: check in the mobile app.')
         }
         await this.record({
@@ -206,7 +208,12 @@ export class PushController {
         return { ok: true, outcome }
       }
 
-      if (answer.status === 401) await deps.account.sessionEnded()
+      if (answer.status === 401) {
+        // The answer to the student is "sign in again" whether or not forgetting the session here worked.
+        await deps.account.sessionEnded().catch((error: unknown) => {
+          console.error('forgetting the ended session failed:', error instanceof Error ? error.name : 'unknown')
+        })
+      }
       const failure = describePushFailure(answer)
       const refusal = errorCodeOf(answer.body)
       // The server read the send and said no: that is worth a line in the history. The rest stored nothing and touched nothing.
