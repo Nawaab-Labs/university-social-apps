@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import { IPC, type AppState, type CredentialsInput, type DesktopApi, type ScrapeRequest } from '../shared/ipc'
+import { IPC, type AppState, type CredentialsInput, type DesktopApi, type ScrapeRequest, type SendRequest } from '../shared/ipc'
 
 // The only thing the page can reach. No generic `invoke`, no `ipcRenderer`.
 const api: DesktopApi = {
@@ -27,6 +27,12 @@ const api: DesktopApi = {
   getResults: () => ipcRenderer.invoke(IPC.getResults),
   deleteLocalData: () => ipcRenderer.invoke(IPC.deleteLocalData),
   setDiagnostics: (on: boolean) => ipcRenderer.invoke(IPC.setDiagnostics, on === true),
+  signIn: () => ipcRenderer.invoke(IPC.signIn),
+  cancelSignIn: () => ipcRenderer.invoke(IPC.cancelSignIn),
+  signOut: () => ipcRenderer.invoke(IPC.signOut),
+  // Only the names of the data sets leave the page; the main process decides what they mean.
+  sendRecords: (request: SendRequest) => ipcRenderer.invoke(IPC.sendRecords, { datasets: Array.isArray(request.datasets) ? request.datasets.map(String) : [] }),
+  getSendHistory: () => ipcRenderer.invoke(IPC.getSendHistory),
 }
 
 contextBridge.exposeInMainWorld('desktop', api)

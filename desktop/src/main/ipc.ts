@@ -12,6 +12,9 @@ import {
 import { CHROME_DOWNLOAD_URL, findChrome } from './chrome'
 import { ChromeAlreadyRunningError, type ChromeSession } from './chromeSession'
 import { CredentialVault, InvalidCredentialsError } from './credentials'
+import type { AccountController } from './desktop/account'
+import type { SendHistoryStore } from './desktop/historyStore'
+import type { PushController } from './desktop/push'
 import type { ResultStore } from './resultStore'
 import type { ScrapeController } from './scrapeController'
 import { ChromeNotInstalledError } from './scraper/errors'
@@ -27,6 +30,10 @@ export interface IpcDeps {
   chrome: ChromeSession
   scrape: ScrapeController
   settings: SettingsStore
+  /** The Better University sign-in (DS-04) and sending (DS-05). */
+  account: AccountController
+  push: PushController
+  history: SendHistoryStore
   /** Folder the library writes snapshots into when diagnostics are on. */
   diagnosticsDir: string
 }
@@ -69,6 +76,23 @@ export async function buildState(deps: IpcDeps): Promise<AppState> {
     stored,
     scrape: deps.scrape.state,
     settings: await deps.settings.get(),
+    account: await accountState(deps, secureAvailable),
+    send: { history: secureAvailable ? await historySummary(deps) : { count: 0, lastAt: null } },
+  }
+}
+
+async function accountState(deps: IpcDeps, secureAvailable: boolean): Promise<AppState['account']> {
+  // Without a keychain nothing is stored, so there is no session to look for.
+  if (!secureAvailable) return { available: deps.account.available, user: null, busy: deps.account.signingIn ? 'signing_in' : deps.push.sending ? 'sending' : null }
+  return deps.account.state(deps.push.sending)
+}
+
+async function historySummary(deps: IpcDeps): Promise<AppState['send']['history']> {
+  try {
+    return await deps.history.summary()
+  } catch (error) {
+    if (!(error instanceof SecureStorageDecryptError)) throw error
+    return { count: 0, lastAt: null }
   }
 }
 
@@ -138,11 +162,16 @@ export function createHandlers(deps: IpcDeps, broadcast: () => void): Record<str
     },
 
     // "Forget my details": removes the keychain-protected file, and the diagnostic snapshots too, because
-    // a failed login's page copy can show the typed USN, date of birth or second factor.
+    // a failed login's page copy can show the typed USN, date of birth or second factor. The Better University
+    // sign-in and the record of what was sent go as well (DESK-09).
     [IPC.clearCredentials]: async (): Promise<ActionResult> => {
       if (deps.scrape.running) return fail('scrape_running', 'A fetch is running. Cancel it first.')
+      if (deps.push.sending) return fail('send_busy', 'A send is in progress. Wait for it to finish.')
+      if (deps.account.signingIn) return fail('sign_in_busy', 'Sign-in is open. Cancel it first.')
       await deps.vault.clear()
       await rm(deps.diagnosticsDir, { recursive: true, force: true })
+      await deps.account.signOut()
+      await deps.history.clear()
       broadcast()
       return { ok: true }
     },
@@ -171,6 +200,29 @@ export function createHandlers(deps: IpcDeps, broadcast: () => void): Record<str
       await deps.settings.setDiagnostics(on === true)
       broadcast()
       return { ok: true }
+    },
+
+    [IPC.signIn]: () => deps.account.signIn(),
+
+    [IPC.cancelSignIn]: async (): Promise<ActionResult> => deps.account.cancelSignIn(),
+
+    [IPC.signOut]: async () => {
+      if (deps.push.sending) return fail('send_busy', 'A send is in progress. Wait for it to finish.')
+      return deps.account.signOut()
+    },
+
+    // The only way anything leaves this computer. The window passes the names of the ticked data sets; the main process
+    // checks them, builds the body itself and needs the window to be showing (DS-08).
+    [IPC.sendRecords]: (request) => deps.push.send(request),
+
+    [IPC.getSendHistory]: async () => {
+      if (!(await deps.cipher.isAvailable())) return []
+      try {
+        return await deps.history.list()
+      } catch (error) {
+        if (!(error instanceof SecureStorageDecryptError)) throw error
+        return []
+      }
     },
   }
 }

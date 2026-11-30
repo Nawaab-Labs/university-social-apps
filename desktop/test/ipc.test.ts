@@ -23,6 +23,10 @@ vi.mock('../src/main/chrome', () => ({
 }))
 
 import { CredentialVault } from '../src/main/credentials'
+import { AccountController } from '../src/main/desktop/account'
+import { SendHistoryStore } from '../src/main/desktop/historyStore'
+import { PushController } from '../src/main/desktop/push'
+import { SessionStore } from '../src/main/desktop/sessionStore'
 import { buildState, createHandlers, registerIpc, type IpcDeps } from '../src/main/ipc'
 import { ResultStore } from '../src/main/resultStore'
 import { ScrapeController } from '../src/main/scrapeController'
@@ -30,6 +34,7 @@ import { SettingsStore } from '../src/main/settings'
 import { RENDERER_URL } from '../src/main/window'
 import { aesCipher, useTempDir } from './helpers'
 import { sampleAcademicHistory, sampleAcademics } from './fixtures'
+import { CLIENT, EMAIL, fakeWorld, SESSION_TOKEN } from './googleHelpers'
 import type { ScrapeOptions, ScrapeResult } from '../src/main/scraper/types'
 
 const CREDS = { usn: '1XX00YY000', dob: { dd: '07', mm: '03', yyyy: '2001' }, secondFactor: { type: 'father_mobile', value: '58392716' } }
@@ -38,7 +43,7 @@ const CHROME_PATH = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrom
 describe('IPC handlers', () => {
   const tmp = useTempDir()
 
-  function build(options: { cipherAvailable?: boolean; visible?: boolean } = {}) {
+  function build(options: { cipherAvailable?: boolean; visible?: boolean; google?: typeof CLIENT; world?: ReturnType<typeof fakeWorld> } = {}) {
     const cipher = aesCipher(undefined, options.cipherAvailable ?? true)
     const vault = new CredentialVault(cipher, join(tmp.path(), 'credentials.bin'))
     const store = new ResultStore({ cipher, filePath: join(tmp.path(), 'results.bin') })
@@ -68,7 +73,37 @@ describe('IPC handlers', () => {
       onChange: broadcast,
     })
     const smokeTest = vi.fn(async () => ({ chromeVersion: '1', url: 'about:blank' }))
+    const world = options.world ?? fakeWorld()
+    const sessions = new SessionStore(cipher, join(tmp.path(), 'desktop-session.bin'), () => new Date('2026-12-01T00:00:00Z'))
+    const history = new SendHistoryStore(cipher, join(tmp.path(), 'send-history.bin'))
+    const account = new AccountController({
+      google: options.google ?? CLIENT,
+      fetch: world.fetch,
+      openUrl: world.openUrl,
+      sessions,
+      cipher,
+      appVersion: '0.0.0-test',
+      platform: 'macos',
+      onChange: broadcast,
+    })
+    const push = new PushController({
+      account,
+      store,
+      settings,
+      history,
+      cipher,
+      fetch: world.fetch,
+      appVersion: '0.0.0-test',
+      platform: 'macos',
+      libraryVersion: '0.1.0',
+      isWindowVisible: () => options.visible ?? true,
+      scrapeRunning: () => controller.running,
+      onChange: broadcast,
+    })
     const deps: IpcDeps = {
+      account,
+      push,
+      history,
       appVersion: '0.0.0-test',
       cipher,
       vault,
@@ -80,7 +115,7 @@ describe('IPC handlers', () => {
     }
     const handlers = createHandlers(deps, broadcast)
     const call = (channel: string, ...args: unknown[]) => handlers[channel]!(...args)
-    return { deps, call, broadcast, scrape, smokeTest, store, vault, settings, diagnosticsDir, controller, finish: (r: Partial<ScrapeResult> = {}) => finish(r), get scrapeOptions() { return scrapeOptions } }
+    return { deps, call, broadcast, scrape, smokeTest, store, vault, settings, diagnosticsDir, controller, world, sessions, history, account, push, finish: (r: Partial<ScrapeResult> = {}) => finish(r), get scrapeOptions() { return scrapeOptions } }
   }
 
   beforeEach(() => {
@@ -301,6 +336,128 @@ describe('IPC handlers', () => {
       expect(await t.call(IPC.chromeSmokeTest)).toMatchObject({ ok: true, chromeVersion: '1' })
       chrome.find.mockResolvedValue(null)
       expect(await t.call(IPC.chromeSmokeTest)).toMatchObject({ ok: false, error: 'chrome_not_installed' })
+    })
+  })
+
+  describe('signing in and sending', () => {
+    const BOTH = { datasets: ['academics', 'academic_history'] }
+    async function withRecords(t: ReturnType<typeof build>) {
+      await t.store.save('academics', sampleAcademics())
+      await t.store.save('academic_history', sampleAcademicHistory())
+    }
+
+    it('the state says whether sign-in is possible, who is signed in, and how many sends there are, and never the token', async () => {
+      const t = build()
+      expect(await buildState(t.deps)).toMatchObject({ account: { available: true, user: null, busy: null }, send: { history: { count: 0, lastAt: null } } })
+      expect(await t.call(IPC.signIn)).toEqual({ ok: true })
+      const state = await buildState(t.deps)
+      expect(state.account.user).toMatchObject({ email: EMAIL })
+      expect(JSON.stringify(state)).not.toContain(SESSION_TOKEN)
+      expect(t.broadcast).toHaveBeenCalled()
+      expect(await buildState(build({ google: { clientId: '', clientSecret: '' } }).deps)).toMatchObject({ account: { available: false } })
+    })
+
+    it('the session is stored encrypted', async () => {
+      const t = build()
+      await t.call(IPC.signIn)
+      const raw = (await readFile(join(tmp.path(), 'desktop-session.bin'))).toString('latin1')
+      expect(raw).not.toContain(SESSION_TOKEN)
+    })
+
+    it('sends the ticked data sets, shows the answer, keeps a history line, and the window can read it', async () => {
+      const t = build()
+      await withRecords(t)
+      await t.call(IPC.signIn)
+      const result = await t.call(IPC.sendRecords, BOTH)
+      expect(result).toMatchObject({ ok: true, outcome: { storedCourses: ['XX101'], historyStored: true, rejected: [], droppedFields: [] } })
+      expect(JSON.stringify(result)).not.toContain(SESSION_TOKEN)
+      const sent = t.world.calls.at(-1)!
+      expect(sent.url).toBe('https://api.university.nawaablabs.com/api/v1/desktop/academics')
+      expect((sent.init.headers as Record<string, string>).Authorization).toBe(`Bearer ${SESSION_TOKEN}`)
+
+      const history = (await t.call(IPC.getSendHistory)) as { result: string; coursesStored: number }[]
+      expect(history).toHaveLength(1)
+      expect(history[0]).toMatchObject({ result: 'sent', coursesStored: 1, datasets: ['academics', 'academic_history'] })
+      expect((await buildState(t.deps)).send.history.count).toBe(1)
+      expect((await buildState(t.deps)).settings.sendSelection).toEqual(['academics', 'academic_history'])
+      // The history on disk holds no value.
+      const raw = (await readFile(join(tmp.path(), 'send-history.bin'))).toString('latin1')
+      expect(raw).not.toContain('XX101')
+    })
+
+    it('goes through the IPC handler, with the same guards as every other call', async () => {
+      const t = build()
+      await withRecords(t)
+      // Not signed in yet.
+      expect(await t.call(IPC.sendRecords, BOTH)).toMatchObject({ ok: false, error: 'not_signed_in' })
+      await t.call(IPC.signIn)
+      // Only the two sets DS-03 allows can be named; anything else is not a choice.
+      expect(await t.call(IPC.sendRecords, { datasets: ['fee_profile'] })).toMatchObject({ ok: false, error: 'nothing_selected' })
+      expect(t.world.calls.some((call) => call.url.endsWith('/academics'))).toBe(false)
+    })
+
+    it('refuses to send while the window is hidden', async () => {
+      const t = build({ visible: false })
+      await withRecords(t)
+      await t.call(IPC.signIn)
+      expect(await t.call(IPC.sendRecords, BOTH)).toMatchObject({ ok: false, error: 'window_hidden' })
+    })
+
+    it('signs out', async () => {
+      const t = build()
+      await t.call(IPC.signIn)
+      expect(await t.call(IPC.signOut)).toEqual({ ok: true, serverNotified: true })
+      expect((await buildState(t.deps)).account.user).toBeNull()
+    })
+
+    it('cancels a sign-in', async () => {
+      const t = build({ world: fakeWorld({ browser: async () => undefined }) })
+      const run = t.call(IPC.signIn) as Promise<unknown>
+      await vi.waitFor(() => expect(t.world.openUrl).toHaveBeenCalled())
+      expect((await buildState(t.deps)).account.busy).toBe('signing_in')
+      expect(await t.call(IPC.cancelSignIn)).toEqual({ ok: true })
+      expect(await run).toMatchObject({ ok: false, error: 'sign_in_cancelled' })
+    })
+
+    it('"Forget my details" also removes the sign-in and the history, and tells the server', async () => {
+      const t = build()
+      await t.call(IPC.saveCredentials, CREDS)
+      await t.call(IPC.signIn)
+      await t.history.add({ at: '2026-12-01T10:00:00.000Z', datasets: ['academics'], result: 'sent', coursesStored: 1, historyStored: false, rejected: 0, droppedFields: 0 })
+      expect((await buildState(t.deps)).send.history.count).toBe(1)
+
+      expect(await t.call(IPC.clearCredentials)).toEqual({ ok: true })
+      const state = await buildState(t.deps)
+      expect(state.account.user).toBeNull()
+      expect(state.send.history).toEqual({ count: 0, lastAt: null })
+      expect(await t.call(IPC.getSendHistory)).toEqual([])
+      await expect(stat(join(tmp.path(), 'desktop-session.bin'))).rejects.toMatchObject({ code: 'ENOENT' })
+      await expect(stat(join(tmp.path(), 'send-history.bin'))).rejects.toMatchObject({ code: 'ENOENT' })
+      expect(t.world.calls.at(-1)!.url).toBe('https://api.university.nawaablabs.com/api/v1/desktop/logout')
+      // And it is fine when there is nothing.
+      expect(await t.call(IPC.clearCredentials)).toEqual({ ok: true })
+    })
+
+    it('"Forget my details" waits for a send or a sign-in in progress', async () => {
+      const t = build({ world: fakeWorld({ browser: async () => undefined }) })
+      const run = t.call(IPC.signIn) as Promise<unknown>
+      await vi.waitFor(() => expect(t.world.openUrl).toHaveBeenCalled())
+      expect(await t.call(IPC.clearCredentials)).toMatchObject({ ok: false, error: 'sign_in_busy' })
+      t.account.cancelSignIn()
+      await run
+    })
+
+    it('does not delete the sign-in or history when only the local records are deleted', async () => {
+      const t = build()
+      await t.call(IPC.signIn)
+      await t.call(IPC.deleteLocalData)
+      expect((await buildState(t.deps)).account.user).not.toBeNull()
+    })
+
+    it('shows an empty history, rather than failing, without a keychain', async () => {
+      const t = build({ cipherAvailable: false })
+      expect(await t.call(IPC.getSendHistory)).toEqual([])
+      expect(await buildState(t.deps)).toMatchObject({ account: { user: null }, send: { history: { count: 0 } } })
     })
   })
 

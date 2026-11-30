@@ -27,6 +27,7 @@ export interface Recorded {
 export function fakeWorld(
   options: {
     session?: () => Response
+    academics?: (body: unknown) => Response
     google?: (form: URLSearchParams) => Response
     idTokenClaims?: (nonce: string) => Record<string, unknown>
     browser?: (authUrl: URL) => Promise<void>
@@ -47,6 +48,12 @@ export function fakeWorld(
     }
     if (url === 'https://api.university.nawaablabs.com/api/v1/desktop/session') {
       return options.session ? options.session() : json(200, { session_token: SESSION_TOKEN, token_type: 'Bearer', expires_at: '2027-01-01T00:00:00.000Z' })
+    }
+    if (url === 'https://api.university.nawaablabs.com/api/v1/desktop/academics') {
+      const body: unknown = JSON.parse(String(init.body))
+      return options.academics
+        ? options.academics(body)
+        : json(200, { received_at: '2026-12-01T10:00:00.000Z', stored: { course_records: [{ offering_id: 'a', course_code: 'XX101' }], academic_history: true }, rejected: [], dropped_fields: [] })
     }
     if (url === 'https://api.university.nawaablabs.com/api/v1/desktop/logout') return new Response(null, { status: 204 })
     throw new Error(`unexpected request to ${url}`)
