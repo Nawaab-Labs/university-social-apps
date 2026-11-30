@@ -3,7 +3,9 @@
 # Apple notarize it (APPLE_API_KEY, APPLE_API_KEY_ID, APPLE_API_ISSUER). The
 # scripts in package.json that must not touch a certificate (`package:dir`,
 # `package:mac:adhoc`) override identity, hardened runtime and notarization
-# on the command line. An app icon and auto-update are still to come.
+# on the command line. The app icon is build/icon.png (the iOS app's cap in the
+# macOS rounded shape); electron-builder makes the .icns and Linux sizes from it.
+# Auto-update is still to come (it needs this repository to be public).
 appId: com.nawaablabs.university.desktop
 productName: Better University
 directories:
