@@ -423,7 +423,7 @@ describe('IPC handlers', () => {
       const t = build()
       await t.call(IPC.saveCredentials, CREDS)
       await t.call(IPC.signIn)
-      await t.history.add({ at: '2026-12-01T10:00:00.000Z', datasets: ['academics'], result: 'sent', coursesStored: 1, historyStored: false, rejected: 0, droppedFields: 0 })
+      await t.history.add({ at: '2026-12-01T10:00:00.000Z', datasets: ['academics'], result: 'sent', coursesStored: 1, historyStored: false, rejected: 0, droppedFields: 0, leftOut: 0 })
       expect((await buildState(t.deps)).send.history.count).toBe(1)
 
       expect(await t.call(IPC.clearCredentials)).toEqual({ ok: true })
@@ -441,7 +441,7 @@ describe('IPC handlers', () => {
     it('"Forget my details" removes the rest even when one step fails, and says so', async () => {
       const t = build()
       await t.call(IPC.saveCredentials, CREDS)
-      await t.history.add({ at: '2026-12-01T10:00:00.000Z', datasets: ['academics'], result: 'sent', coursesStored: 1, historyStored: false, rejected: 0, droppedFields: 0 })
+      await t.history.add({ at: '2026-12-01T10:00:00.000Z', datasets: ['academics'], result: 'sent', coursesStored: 1, historyStored: false, rejected: 0, droppedFields: 0, leftOut: 0 })
       vi.spyOn(t.account, 'signOut').mockRejectedValue(new Error('boom /private/path'))
       const quiet = vi.spyOn(console, 'error').mockImplementation(() => undefined)
       expect(await t.call(IPC.clearCredentials)).toMatchObject({ ok: false, error: 'failed' })

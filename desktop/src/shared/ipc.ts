@@ -8,6 +8,7 @@
  */
 
 import type { DatasetMap, DatasetName, PushableDataset } from './datasets'
+import type { LeftOut } from './pushBody'
 
 export const IPC = {
   getState: 'app:get-state',
@@ -214,6 +215,8 @@ export interface SendOutcome {
   rejected: SendRejection[]
   /** Fields the server did not accept and dropped (names only). */
   droppedFields: string[]
+  /** What the app itself left out before sending, so one out-of-bounds value would not get all of it refused (counts only). */
+  leftOut: LeftOut
 }
 
 /**
@@ -231,6 +234,8 @@ export interface SendHistoryEntry {
   /** Courses and history parts the server skipped. */
   rejected: number
   droppedFields: number
+  /** Rows and values the app left out before sending (the total of the counts shown after a send). */
+  leftOut: number
   /** For `refused`: the server's error code. */
   refusal?: string
 }

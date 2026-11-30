@@ -35,6 +35,7 @@ function cleanEntry(value: unknown): SendHistoryEntry | null {
     historyStored: entry.historyStored === true,
     rejected: count(entry.rejected),
     droppedFields: count(entry.droppedFields),
+    leftOut: count(entry.leftOut),
   }
   if (entry.result === 'refused' && typeof entry.refusal === 'string' && /^[a-z_]{1,40}$/.test(entry.refusal)) clean.refusal = entry.refusal
   return clean
