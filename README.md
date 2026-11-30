@@ -5,7 +5,7 @@ private until the first release build.
 
 | Folder | What | State |
 | --- | --- | --- |
-| `desktop/` | Electron tray app that reads a student's portal records on their own computer, with their own Google Chrome | shell (DESK-07), fetch flow (DESK-08) |
+| `desktop/` | Electron tray app that reads a student's portal records on their own computer, with their own Google Chrome | shell (DESK-07), fetch flow (DESK-08), sign-in and send (DESK-09) |
 | `ios/`, `android/` | Mobile apps | later |
 
 The design is in
@@ -49,13 +49,52 @@ Fetch the binary once with `node node_modules/electron/install.js`.
    results are encrypted with the keychain and shown in the window with the time
    they were fetched. **Delete local data** removes them.
 
-Nothing is sent to Better University yet (DESK-09). The "Send to Better
-University" button is a disabled placeholder. Diagnostics are off unless you
-turn them on in Settings; they save unencrypted copies of portal pages on your
-computer, so leave them off unless asked.
+Nothing leaves your computer until you sign in and send (next section).
+Diagnostics are off unless you turn them on in Settings; they save unencrypted
+copies of portal pages on your computer, so leave them off unless asked.
 
 **Open Chrome (test)** in Settings starts Chrome at `about:blank` and does not
 contact the college portal.
+
+### Signing in and sending (DESK-09)
+
+Sending is optional and is always your click. The design is
+[DS-02 to DS-05 and DS-08](https://github.com/Nawaab-Labs/better-university/blob/main/docs/design/desktop-scraper.md).
+
+1. **Sign in with Google** opens your own browser (never a window of this app)
+   on Google's page for your **college** account (`@msrit.edu`). The app listens
+   on `http://127.0.0.1:<random port>` for Google's answer, uses authorization
+   code with PKCE, and sends the resulting ID token once to
+   `https://api.university.nawaablabs.com/api/v1/desktop/session`. You must
+   already have signed up in the Better University mobile app. The session it
+   returns is kept encrypted like your records, is good only for this app's
+   `/api/v1/desktop/*` routes, and ends with **Sign out** (which also ends it at
+   the server).
+2. **Choose.** The send card lists the two data sets the server accepts,
+   attendance and CIE marks and exam history, with what each holds. Nothing is
+   ticked the first time, and afterwards your last choice. The fee profile, your
+   name, USN, photo and timetable are never sent, and the app cannot be made to
+   send them: the body is built field by field from what the server's schema
+   has.
+3. **Send** works only while the window is showing, needs a sign-in and at least
+   one tick, and shows the server's answer: what was stored, what was not (with
+   the reason), and any fields it ignored. A rate limit (one send a minute, six
+   an hour), a sign-in that has ended, and "sending is switched off" each get a
+   plain message. Everything you send is your own report: the server shows it
+   only to you, marked "From your computer".
+4. **What you sent** keeps a local, encrypted list of each send: time, which
+   data sets, how many courses were stored and how many were not. No marks or
+   names. **Forget my details** removes your portal details, the sign-in and
+   this list.
+
+Both server switches (`desktop_signin`, `desktop_push`) can be off; the app then
+says so. Sign-in needs the Google "Desktop app" client, which is put into a build
+from two environment variables, `GOOGLE_DESKTOP_CLIENT_ID` and
+`GOOGLE_DESKTOP_CLIENT_SECRET`. For local work copy `desktop/.env.example` to
+`desktop/.env` (untracked) and fill them in; release builds read the GitHub
+secrets of the same names (see "Test builds"). A desktop client's secret is not
+confidential, and it still stays out of the repository and the logs. A build
+made without them works as before and shows sign-in as unavailable.
 
 ### The scraping library
 
@@ -105,6 +144,10 @@ To cut one:
    git push origin desktop-v0.1.0-test.2
    ```
 
+The two "Build the app" steps get `GOOGLE_DESKTOP_CLIENT_ID` and
+`GOOGLE_DESKTOP_CLIENT_SECRET` from the repository secrets so a test build can
+sign in; without the secrets the build still works and has no sign-in.
+
 The "Desktop test build" workflow checks that the tag and `package.json` agree
 and that the tagged commit is on `main` (it fails if not), runs lint, typecheck and tests, builds on one macOS
 and one Linux runner, then creates the pre-release. Allow about 15 minutes. It
@@ -132,9 +175,14 @@ after notarization and once this repository is public. There is no cask yet.
   a strict CSP, no network from any window, and a preload exposing a handful of
   named functions (`desktop/src/shared/ipc.ts`).
 - **Secrets stay encrypted.** The portal USN, date of birth and second factor,
-  and scraped results, are written only after encryption with Electron
-  `safeStorage`, whose key is in the OS keychain. On Linux, with no keyring, the
-  app refuses to store them. Nothing logs them.
+  the Better University session, the send history and the scraped results are
+  written only after encryption with Electron `safeStorage`, whose key is in the
+  OS keychain. On Linux, with no keyring, the app refuses to store them. Nothing
+  logs them.
+- **Requests come from the main process only.** The window cannot reach the
+  network. Google and Better University are called from `desktop/src/main`
+  (`google/`, `desktop/`), the only address opened in a browser is Google's
+  sign-in page, and no token, ID, USN or mark is logged.
 - **The student is present.** `desktop/src/main/scrapeController.ts` holds the
   rules the library does not: a fetch starts only from a click while the window
   shows, the Chrome window is always visible, one fetch at a time, the security
