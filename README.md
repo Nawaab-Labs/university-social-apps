@@ -1,7 +1,9 @@
 # university-social-apps
 
-Client apps for Better University, the MSRIT student app. This repository is
-private until the first release build.
+Client apps for Better University, the MSRIT student app. The desktop app is
+at its first test builds: they are for students who were asked to try them, and
+there is no stable release yet. See [Test builds](#test-builds). To report a
+security problem, read [SECURITY.md](SECURITY.md).
 
 | Folder | What | State |
 | --- | --- | --- |
@@ -12,7 +14,9 @@ The design is in
 [`docs/design/desktop-scraper.md`](https://github.com/Nawaab-Labs/better-university/blob/main/docs/design/desktop-scraper.md)
 in the `better-university` repository (DS-04 sign-in, DS-08 the app). Work is
 tracked there too, in the "Desktop apps" project (DESK ids), not in this
-repository.
+repository. That repository is private to the team, so links to it (marked
+"team only" below) do not open for other readers; this README says what you need
+to run and check the app.
 
 ## Run the desktop app
 
@@ -59,7 +63,8 @@ contact the college portal.
 ### Signing in and sending (DESK-09)
 
 Sending is optional and is always your click. The design is
-[DS-02 to DS-05 and DS-08](https://github.com/Nawaab-Labs/better-university/blob/main/docs/design/desktop-scraper.md).
+[DS-02 to DS-05 and DS-08](https://github.com/Nawaab-Labs/better-university/blob/main/docs/design/desktop-scraper.md)
+(team only).
 
 1. **Sign in with Google** opens your own browser (never a window of this app)
    on Google's page for your **college** account (`@msrit.edu`). The app listens
@@ -125,18 +130,21 @@ npm run package:dir -w desktop   # unsigned app bundle into desktop/dist
 ```
 
 CI runs the first four on `ubuntu-latest`, plus a gitleaks scan. macOS builds
-never run on a push, because macOS minutes cost ten times as much while the
-repository is private: they run only for a test build (below) or when you start
-"Build macOS app" by hand.
+never run on a push, because macOS runners are the slowest and dearest: they run
+only for a test build (below) or when you start "Build macOS app" by hand.
 
 ## Test builds
 
-Unsigned builds for trying the app (DESK-12), published as a pre-release on this
+Builds for trying the app (DESK-12), published as pre-releases on this
 repository's
 [Releases page](https://github.com/Nawaab-Labs/university-social-apps/releases).
-A release has a `.dmg` and `.zip` for macOS (`arm64` for Apple silicon, `x64` for
-Intel), an AppImage and a `.deb` for Linux, and `SHA256SUMS.txt`. The release
-notes say how to open an unsigned app.
+They are for students who were asked to test; the app is not in any store yet,
+and a pre-release can change or break between versions. The macOS app is signed
+by Nawaab Labs and notarized by Apple (see "Signing and notarization" below);
+the Linux files are not signed. A release has a `.dmg` and `.zip` for macOS
+(`arm64` for Apple silicon, `x64` for Intel), an AppImage and a `.deb` for Linux,
+and `SHA256SUMS.txt`. The release notes say how to install each file and how to
+check its checksum.
 
 To cut one:
 
@@ -149,9 +157,11 @@ To cut one:
    git push origin desktop-v0.1.0-test.2
    ```
 
-The two "Build the app" steps get `GOOGLE_DESKTOP_CLIENT_ID` and
+The build steps get `GOOGLE_DESKTOP_CLIENT_ID` and
 `GOOGLE_DESKTOP_CLIENT_SECRET` from the repository secrets so a test build can
-sign in; without the secrets the build still works and has no sign-in.
+sign in; without the secrets the build still works and has no sign-in. The same
+two values end up inside every published build, which is why they are not
+treated as confidential (see "Signing in and sending").
 
 The "Desktop test build" workflow checks that the tag and `package.json` agree
 and that the tagged commit is on `main` (it fails if not), runs lint, typecheck and tests, builds on one macOS
@@ -192,15 +202,15 @@ certificate; `package:mac` signs and notarizes and needs `CSC_LINK`,
 Electron's JavaScript engine needs) are in `desktop/build/entitlements.mac.plist`.
 
 Still open in DESK-10
-([Nawaab-Labs/better-university#476](https://github.com/Nawaab-Labs/better-university/issues/476)):
-auto-update, which reads this repository's GitHub releases and so waits until it
-is public (a private-repository token must never ship inside the app), and
-Windows, which is deliberately later (an unsigned build first, then the
-Microsoft Store). The app icon is `desktop/build/icon.png`.
+([Nawaab-Labs/better-university#476](https://github.com/Nawaab-Labs/better-university/issues/476),
+team only): auto-update, which will read this repository's public GitHub
+releases (no token ships inside the app), and Windows, which is deliberately
+later (an unsigned build first, then the Microsoft Store). Neither exists yet.
+The app icon is `desktop/build/icon.png`.
 
 Homebrew distribution is planned as DESK-13
-([Nawaab-Labs/better-university#489](https://github.com/Nawaab-Labs/better-university/issues/489)),
-after notarization and once this repository is public. There is no cask yet.
+([Nawaab-Labs/better-university#489](https://github.com/Nawaab-Labs/better-university/issues/489),
+team only), now that the builds are notarized. There is no cask yet.
 
 ## How the desktop app is put together
 
@@ -229,4 +239,7 @@ after notarization and once this repository is public. There is no cask yet.
   error code (`errors.ts`). The library's own messages are never shown or
   logged.
 
-No licence file yet: the owner decides that before the repository goes public.
+## Licence
+
+There is no licence file yet. Until one is added, the code in this repository is
+not licensed for reuse.
