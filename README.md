@@ -273,14 +273,20 @@ clicks **Download the update**, and when the download is done the app asks again
 (**Restart and update**) before it restarts. It refuses to restart while a
 fetch, a send or a sign-in is open, and an update is never installed silently
 when the app quits (`autoInstallOnAppQuit` is off). Settings has a **Check for
-updates** button. Only the main process talks to GitHub; the window can only ask
+updates** button. The app asks GitHub at most once every five minutes, whoever
+asked: a click inside that gap shows the last result and says so. It sends the
+release list's ETag back, so an unchanged list costs nothing, and if GitHub
+answers 403 or 429 it waits as long as GitHub asks (`Retry-After` or
+`x-ratelimit-reset`, between a minute and a day, an hour when there is no hint),
+quietly in the background, with one line in Settings. Only the main process talks to GitHub; the window can only ask
 "check", "download", "restart" and "open the download page", with no arguments.
 
 **Which releases count.** Never the same version or an older one
 (`allowDowngrade` stays off, and the app checks the number itself first). A test
 build (a version with a part like `-test.7`) is offered the next test build or a
 final release. A final build is offered final releases only, never a pre-release,
-even a higher one. Our test builds are published as GitHub pre-releases, so this
+even a higher one, so a stable build is offered nothing until a non-pre-release
+exists. Our test builds are published as GitHub pre-releases, so this
 rule is what makes them updatable. electron-updater's own GitHub provider (and
 its `allowPrerelease` and channel settings) does not fit: it expects release tags
 like `v1.2.3`, ours are `desktop-v1.2.3`, so it would skip every one. The app
@@ -300,8 +306,17 @@ the same rule, but it is not what decides.
   Developer ID builds that requirement is Apple's certificate chain plus our
   bundle identifier and Team ID, so a zip signed by anyone else, or unsigned, is
   refused. This comes from reading Squirrel.Mac and electron-updater; it has not
-  yet been shown by updating one signed release to the next. A consequence: an
-  ad-hoc build (a manual workflow run, `package:mac:adhoc`) cannot be updated.
+  yet been seen working end to end. That is the test.9 to test.10 trial, still to
+  come. A consequence: an ad-hoc build (a manual workflow run,
+  `package:mac:adhoc`) cannot be updated.
+- **Where the files come from.** Release files are served through GitHub's CDN
+  (a redirect to `objects.githubusercontent.com`), which is expected. What makes
+  a download trustworthy is not the address but the sha512 in the update file,
+  the macOS signature, and a build-time check: the release workflow fails if any
+  `url:` or `path:` in `latest-mac.yml` or `latest-linux.yml` is anything but a
+  bare file name (`desktop/scripts/check-update-files.mjs`), because
+  electron-updater would otherwise follow an absolute address there away from the
+  release.
 - **Linux AppImage.** The only check is the sha512 in `latest-linux.yml`, which
   electron-updater fetches over HTTPS from the same release as the file and
   compares with the download. That catches a damaged or truncated download. It is
