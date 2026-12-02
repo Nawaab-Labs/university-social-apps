@@ -148,12 +148,16 @@ jobs:
             grep -q 'source=Notarized Developer ID' <<<"$verdict"
             echo "$app is signed and notarized"
           done
+      - name: Update files must name bare files
+        run: node desktop/scripts/check-update-files.mjs desktop/dist/latest*.yml
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-macos
           path: |
             desktop/dist/*.dmg
             desktop/dist/*.zip
+            desktop/dist/*.blockmap
+            desktop/dist/latest*.yml
           retention-days: 7
           if-no-files-found: error
 
@@ -194,12 +198,16 @@ jobs:
             codesign -dv "$app" 2>&1 | grep -q 'Signature=adhoc'
             echo "$app is ad-hoc signed"
           done
+      - name: Update files must name bare files
+        run: node desktop/scripts/check-update-files.mjs desktop/dist/latest*.yml
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-macos
           path: |
             desktop/dist/*.dmg
             desktop/dist/*.zip
+            desktop/dist/*.blockmap
+            desktop/dist/latest*.yml
           retention-days: 7
           if-no-files-found: error
 
@@ -225,12 +233,16 @@ jobs:
         env:
           GOOGLE_DESKTOP_CLIENT_ID: ${{ secrets.GOOGLE_DESKTOP_CLIENT_ID }}
           GOOGLE_DESKTOP_CLIENT_SECRET: ${{ secrets.GOOGLE_DESKTOP_CLIENT_SECRET }}
+      - name: Update files must name bare files
+        run: node desktop/scripts/check-update-files.mjs desktop/dist/latest*.yml
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-linux
           path: |
             desktop/dist/*.AppImage
             desktop/dist/*.deb
+            desktop/dist/*.blockmap
+            desktop/dist/latest*.yml
           retention-days: 7
           if-no-files-found: error
 
@@ -246,6 +258,11 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       REF_NAME: ${{ github.ref_name }}
     steps:
+      # Only the release notes file: its text goes into the release, and the app shows it as "What is new".
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: desktop/RELEASE_NOTES.md
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: release
@@ -266,6 +283,14 @@ jobs:
           files=$(cd release && ls -- *.dmg *.zip | sed 's/^/- `/; s/$/`/')
           cat > notes.md <<EOF
           **Test builds** of the Better University desktop app, version \`$version\`. The macOS app is signed by Nawaab Labs and notarized by Apple. These are early test builds: things can change or break between versions. Report problems in this repository's Issues.
+          EOF
+          # The app reads this section ("What is new") when it offers the update, so keep its heading as it is.
+          {
+            printf '\n## What is new\n\n'
+            if [ -s desktop/RELEASE_NOTES.md ]; then cat desktop/RELEASE_NOTES.md; else echo 'No notes were written for this build.'; fi
+            printf '\n'
+          } >> notes.md
+          cat >> notes.md <<EOF
 
           ## Portal security code
 
@@ -293,6 +318,10 @@ jobs:
           ## Check the download
 
           \`SHA256SUMS.txt\` lists a SHA-256 checksum for every file. On a Mac, run \`shasum -a 256 <the file you downloaded>\` and compare.
+
+          ## Updates
+
+          The app looks for a newer version when it starts and once a day, shows what is new, and downloads and installs it only after you agree. The \`latest-mac.yml\`, \`latest-linux.yml\` and \`.blockmap\` files in this release are what it reads; you do not need them. A \`.deb\` install cannot update itself: download the new \`.deb\` from here.
           EOF
       - name: Create the pre-release
         run: |

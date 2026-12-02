@@ -31,8 +31,10 @@ import { buildState, createHandlers, registerIpc, sendStateToWindow, type IpcDep
 import { ResultStore } from '../src/main/resultStore'
 import { ScrapeController } from '../src/main/scrapeController'
 import { SettingsStore } from '../src/main/settings'
+import { UpdateController } from '../src/main/updateController'
 import { RENDERER_URL } from '../src/main/window'
 import { aesCipher, useTempDir } from './helpers'
+import { fakeUpdater, jsonResponse, releaseList } from './updateHelpers'
 import { sampleAcademicHistory, sampleAcademics } from './fixtures'
 import { CLIENT, EMAIL, fakeWorld, SESSION_TOKEN } from './googleHelpers'
 import type { ScrapeOptions, ScrapeResult } from '../src/main/scraper/types'
@@ -114,6 +116,7 @@ describe('IPC handlers', () => {
       settings,
       diagnosticsDir,
       scrape: controller,
+      update: new UpdateController({ mode: 'off', currentVersion: '0.0.0-test', updater: fakeUpdater().updater, fetch: world.fetch, busy: () => false, onChange: broadcast }),
       chrome: { running: false, smokeTest } as unknown as IpcDeps['chrome'],
     }
     const handlers = createHandlers(deps, broadcast)
@@ -536,6 +539,65 @@ describe('IPC handlers', () => {
       const t = build({ cipherAvailable: false })
       expect(await t.call(IPC.getSendHistory)).toEqual([])
       expect(await buildState(t.deps)).toMatchObject({ account: { user: null }, send: { history: { count: 0 } } })
+    })
+  })
+
+  describe('updates', () => {
+    function withUpdates(mode: 'auto' | 'manual') {
+      const t = build()
+      const fake = fakeUpdater()
+      const busy = vi.fn(() => false)
+      t.deps.update = new UpdateController({
+        mode,
+        currentVersion: '0.1.0-test.8',
+        updater: fake.updater,
+        fetch: async () => jsonResponse(releaseList({ tag: 'desktop-v0.1.0-test.9' })),
+        busy,
+        onChange: t.broadcast,
+      })
+      return { ...t, fake, busy }
+    }
+
+    it('shows the update state to the window', async () => {
+      const t = withUpdates('auto')
+      expect((await buildState(t.deps)).update).toEqual({ phase: 'idle', checkedAt: null, checkFailed: false })
+      await t.call(IPC.checkForUpdate)
+      expect((await buildState(t.deps)).update).toMatchObject({ phase: 'available', version: '0.1.0-test.9', manual: false })
+      expect((await buildState(build().deps)).update).toEqual({ phase: 'off' })
+    })
+
+    it('checks, downloads and restarts one step at a time, each only when called', async () => {
+      const t = withUpdates('auto')
+      expect(await t.call(IPC.installUpdate)).toMatchObject({ ok: false, error: 'no_update' })
+      expect(await t.call(IPC.downloadUpdate)).toMatchObject({ ok: false, error: 'no_update' })
+      expect(await t.call(IPC.checkForUpdate)).toEqual({ ok: true })
+      expect(t.fake.updater.downloadUpdate).not.toHaveBeenCalled()
+      expect(await t.call(IPC.downloadUpdate)).toEqual({ ok: true })
+      expect(t.fake.updater.quitAndInstall).not.toHaveBeenCalled()
+      t.busy.mockReturnValue(true)
+      expect(await t.call(IPC.installUpdate)).toMatchObject({ ok: false, error: 'update_busy' })
+      t.busy.mockReturnValue(false)
+      expect(await t.call(IPC.installUpdate)).toEqual({ ok: true })
+      expect(t.fake.updater.quitAndInstall).toHaveBeenCalledTimes(1)
+    })
+
+    it('ignores anything the window passes with these calls', async () => {
+      const t = withUpdates('auto')
+      await t.call(IPC.checkForUpdate, { url: 'https://evil.example/', version: '9.9.9' })
+      await t.call(IPC.downloadUpdate, 'https://evil.example/')
+      expect(t.fake.updater.setFeedURL).toHaveBeenCalledWith({ provider: 'generic', url: expect.stringContaining('/desktop-v0.1.0-test.9') })
+      expect(t.fake.updater.setFeedURL).not.toHaveBeenCalledWith(expect.objectContaining({ url: expect.stringContaining('evil') }))
+    })
+
+    it('opens the release page only for a build that cannot update itself, at an address it built', async () => {
+      const auto = withUpdates('auto')
+      await auto.call(IPC.checkForUpdate)
+      expect(await auto.call(IPC.openUpdatePage)).toMatchObject({ ok: false, error: 'no_update' })
+      expect(electron.openExternal).not.toHaveBeenCalled()
+      const manual = withUpdates('manual')
+      await manual.call(IPC.checkForUpdate)
+      expect(await manual.call(IPC.openUpdatePage, 'https://evil.example/')).toEqual({ ok: true })
+      expect(electron.openExternal).toHaveBeenCalledExactlyOnceWith('https://github.com/Nawaab-Labs/university-social-apps/releases/tag/desktop-v0.1.0-test.9')
     })
   })
 

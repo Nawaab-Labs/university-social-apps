@@ -1,0 +1,1 @@
+- Better University can now update itself. It looks for a newer version when it starts and once a day, shows you what is new, and downloads and installs it only after you click.
