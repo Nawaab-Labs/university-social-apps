@@ -1,4 +1,1 @@
-- Better University can now update itself. It looks for a newer version when it starts and once a day, shows you what is new, and downloads and installs it only after you click.
-- There is now a Windows (x64) build, an installer and a zip. It is not signed, so Windows warns the first time you open it: choose **More info**, then **Run anyway**. It does not update itself yet.
 - OCR is included with the app and runs on your device. Allow it on first launch to enable automatic code recognition and a local endpoint other scrapers can use. Manual entry and an external OCR endpoint remain available.
-- On a Mac, when the app asks to use its key in your keychain, choose **Always Allow** so it does not ask again. If you choose **Deny**, the app still works: it keeps your details only until you quit, and Settings offers **Save my details** to try the keychain again.
