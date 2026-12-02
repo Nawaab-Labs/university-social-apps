@@ -1,0 +1,8 @@
+# Every change needs a review from the owner once "Require review from Code
+# Owners" is on for main (Settings, Rules). The release path is listed on its own
+# so it stays covered if the default line is ever narrowed.
+*                              @nawaab-code
+/.github/                      @nawaab-code
+/desktop/electron-builder.yml  @nawaab-code
+/desktop/build/                @nawaab-code
+/SECURITY.md                   @nawaab-code
