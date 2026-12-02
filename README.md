@@ -280,7 +280,11 @@ Homebrew picks the `.dmg` that matches your Mac (Apple silicon or Intel), checks
 its SHA-256 against the one recorded in the cask, and puts
 `Better University.app` in `/Applications`. It needs macOS 13 or newer. If your
 Homebrew says the tap is not trusted, it prints the `brew trust` command to run
-once. Update with `brew upgrade --cask nawaab-labs/tap/better-university`.
+once (`brew trust nawaab-labs/tap` trusts the whole tap). From
+`0.1.0-test.9` on, the app updates itself (it asks first, see DESK-14), so the
+cask is marked `auto_updates` and a plain `brew upgrade` leaves the app alone;
+`brew upgrade --greedy --cask nawaab-labs/tap/better-university` updates it
+through Homebrew anyway. Fresh installs always get the newest release.
 `brew uninstall --cask nawaab-labs/tap/better-university` removes the app; add
 `--zap` to also delete its saved portal details, records and sign-in on this
 computer. The cask follows the newest `desktop-v*` release, so while the builds
