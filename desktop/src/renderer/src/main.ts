@@ -1,5 +1,5 @@
 import { PUSHABLE_DATASETS, type AcademicHistory, type Academics, type FeeProfile, type PushableDataset } from '../../shared/datasets'
-import type { AppState, DesktopApi, LastScrape, ScrapeStatus, SecondFactorType, SendHistoryEntry, SendOutcome, StepId, StepProgress, StoredResults } from '../../shared/ipc'
+import { DEFAULT_OCR_ENDPOINT, OCR_ENDPOINT_GUIDANCE, normalizeOcrEndpoint, type AppState, type DesktopApi, type LastScrape, type OcrSettings, type ScrapeStatus, type SecondFactorType, type SendHistoryEntry, type SendOutcome, type StepId, type StepProgress, type StoredResults } from '../../shared/ipc'
 import { buildParts, describeLeftOut, leftOutTotal, summarizeParts } from '../../shared/pushBody'
 
 declare global {
@@ -51,6 +51,13 @@ let sendHistory: SendHistoryEntry[] = []
 let historyKey = ''
 // The version whose "new version" card the student closed with "Not now". It comes back for a newer one, and from Settings.
 let dismissedUpdate = ''
+// Drafts survive progress broadcasts, but a code belongs to exactly one challenge.
+let codeRequestId: string | null = null
+let codeSubmitting: string | null = null
+let manualSwitching: string | null = null
+let ocrDraft: OcrSettings | null = null
+let ocrSaving = false
+let ocrNotice: { text: string; bad: boolean } | null = null
 
 function say(text: string, bad = false): void {
   notice = { text, bad }
@@ -115,7 +122,7 @@ function setupCard(state: AppState): HTMLElement {
   factorValue.addEventListener('input', () => (draft.factorValue = factorValue.value))
 
   card.append(
-    h('p', { class: 'muted' }, 'The portal asks for these when you sign in. They are kept encrypted by your operating system and never leave this computer.'),
+    h('p', { class: 'muted' }, 'The portal asks for these when you sign in. They are kept encrypted by your operating system and used only to sign in to the college portal.'),
     h('label', {}, 'USN', usn),
     h('label', { class: 'dob' }, 'Date of birth', dob),
     h('label', {}, 'Second factor', factorType),
@@ -172,34 +179,83 @@ function stepList(steps: StepProgress[]): HTMLElement {
   )
 }
 
+function currentCodeRequest(requestId: string): boolean {
+  return lastState?.scrape.phase === 'running' && lastState.scrape.securityCode?.requestId === requestId
+}
+
 function codeBox(status: Extract<ScrapeStatus, { phase: 'running' }>): HTMLElement | null {
   const prompt = status.securityCode
   if (!prompt) return null
-  const input = h('input', { name: 'code', autocomplete: 'off', spellcheck: 'false', maxlength: '12', value: draft.code })
+  const deadline = h('p', { class: 'muted' }, `The app stops waiting at ${new Date(prompt.expiresAt).toLocaleTimeString()}.`)
+  if (prompt.mode === 'automatic') {
+    return h(
+      'div',
+      { class: 'code-box', role: 'group', 'aria-label': 'Security code' },
+      h('h2', {}, 'Recognizing the portal security code…'),
+      h('p', { class: 'muted', role: 'status' }, 'Automatic recognition is running. Stay at the computer; you can type the code yourself at any time.'),
+      h(
+        'button',
+        {
+          disabled: status.cancelling || manualSwitching === prompt.requestId,
+          onclick: async () => {
+            if (manualSwitching === prompt.requestId || !currentCodeRequest(prompt.requestId)) return
+            manualSwitching = prompt.requestId
+            if (lastState) render(lastState)
+            try {
+              const result = await api.useManualSecurityCode(prompt.requestId)
+              if (!result.ok && currentCodeRequest(prompt.requestId)) say(result.message, true)
+            } finally {
+              if (manualSwitching === prompt.requestId) manualSwitching = null
+              if (lastState) render(lastState)
+            }
+          },
+        },
+        manualSwitching === prompt.requestId ? 'Switching to manual entry…' : 'Type it myself',
+      ),
+      deadline,
+    )
+  }
+  const reasons = {
+    unavailable: 'Automatic recognition is unavailable. Type the code below to continue. Before your next fetch, check that the OCR service is running and its endpoint in Settings is correct, or choose Manual.',
+    abstained: 'Automatic recognition could not read this picture confidently. Type the code below to continue.',
+    rejected: `The portal rejected the previous code. Type the new code below to continue (try ${prompt.attempt} of ${prompt.maxAttempts}).`,
+  }
+  const input = h('input', { name: 'code', autocomplete: 'off', spellcheck: 'false', maxlength: '12', value: draft.code, disabled: status.cancelling || codeSubmitting === prompt.requestId })
   input.addEventListener('input', () => (draft.code = input.value))
   const send = async (): Promise<void> => {
-    const result = await api.submitSecurityCode(draft.code)
-    if (result.ok) draft.code = ''
-    say(result.ok ? 'Sent to the portal.' : result.message, !result.ok)
+    if (status.cancelling || codeSubmitting === prompt.requestId || !currentCodeRequest(prompt.requestId)) return
+    codeSubmitting = prompt.requestId
+    const code = draft.code
+    if (lastState) render(lastState)
+    try {
+      const result = await api.submitSecurityCode(code, prompt.requestId)
+      if (codeRequestId === prompt.requestId && result.ok) draft.code = ''
+      if (currentCodeRequest(prompt.requestId)) say(result.ok ? 'Sent to the portal.' : result.message, !result.ok)
+    } finally {
+      if (codeSubmitting === prompt.requestId) codeSubmitting = null
+      if (lastState) render(lastState)
+    }
   }
-  input.addEventListener('keydown', (event) => {
-    if ((event as KeyboardEvent).key === 'Enter') void send()
-  })
+  const form = h('form', {
+    onsubmit: (event) => {
+      event.preventDefault()
+      void send()
+    },
+  },
+    h('label', {}, 'The characters in the picture', input),
+    h('button', { class: 'primary', type: 'submit', disabled: status.cancelling || codeSubmitting === prompt.requestId }, codeSubmitting === prompt.requestId ? 'Sending code…' : 'Send code'),
+  )
   return h(
     'div',
     { class: 'code-box', role: 'group', 'aria-label': 'Security code' },
     h('h2', {}, 'Type the code from the portal'),
-    prompt.attempt > 1
-      ? h('p', { class: 'danger' }, `The portal did not accept that code. Try the new one (try ${prompt.attempt} of ${prompt.maxAttempts}).`)
+    prompt.reason ? h('p', { class: 'danger', role: 'status' }, reasons[prompt.reason]) : null,
+    prompt.attempt > 1 && prompt.reason !== 'rejected'
+      ? h('p', { class: 'danger' }, `The portal did not accept the previous code. Try the new one (try ${prompt.attempt} of ${prompt.maxAttempts}).`)
       : null,
     h('img', { class: 'code-image', alt: 'The portal security code', src: `data:${prompt.mime};base64,${prompt.imageBase64}` }),
-    h('label', {}, 'The characters in the picture', input),
-    h(
-      'div',
-      { class: 'row' },
-      h('button', { class: 'primary', onclick: () => void send() }, 'Send code'),
-      h('span', { class: 'muted' }, `The app stops waiting at ${new Date(prompt.expiresAt).toLocaleTimeString()}.`),
-    ),
+    form,
+    deadline,
   )
 }
 
@@ -262,7 +318,7 @@ function fetchCard(state: AppState): HTMLElement {
     h(
       'p',
       { class: 'muted' },
-      'Opens Chrome on this computer and reads your attendance, CIE marks and exam history from the college portal. You will type the portal’s security code yourself, so stay at the computer. Nothing is sent to Better University unless you choose to send it, further down.',
+      `Opens Chrome on this computer and reads your attendance, CIE marks and exam history from the college portal. ${state.settings.ocr.mode === 'automatic' ? 'The security-code image is sent to your configured OCR endpoint for automatic recognition; you can choose “Type it myself” during recognition.' : 'You will type the portal’s security code yourself.'} Stay at the computer. Records are sent to Better University only when you choose Send below.`,
     ),
     h(
       'label',
@@ -759,6 +815,63 @@ function historyCard(): HTMLElement {
   return card
 }
 
+function ocrSettings(state: AppState): HTMLElement {
+  const settings = ocrDraft ?? state.settings.ocr
+  const disabled = state.scrape.phase === 'running' || ocrSaving
+  const mode = h('select', { name: 'ocr-mode', disabled })
+  mode.append(
+    h('option', { value: 'automatic', selected: settings.mode === 'automatic' }, 'Automatic'),
+    h('option', { value: 'manual', selected: settings.mode === 'manual' }, 'Manual — type the code myself'),
+  )
+  mode.addEventListener('change', () => {
+    ocrDraft = { ...(ocrDraft ?? settings), mode: mode.value as OcrSettings['mode'] }
+    ocrNotice = null
+  })
+  const endpoint = h('input', { name: 'ocr-endpoint', type: 'text', inputmode: 'url', autocomplete: 'off', spellcheck: 'false', value: settings.endpoint, disabled, 'aria-describedby': 'ocr-endpoint-help ocr-settings-feedback' })
+  endpoint.addEventListener('input', () => {
+    ocrDraft = { ...(ocrDraft ?? settings), endpoint: endpoint.value }
+    ocrNotice = null
+  })
+  const save = async (): Promise<void> => {
+    if (ocrSaving || lastState?.scrape.phase === 'running') return
+    const value = { ...(ocrDraft ?? state.settings.ocr) }
+    const normalized = normalizeOcrEndpoint(value.endpoint)
+    if (!normalized) {
+      ocrNotice = { text: OCR_ENDPOINT_GUIDANCE, bad: true }
+      if (lastState) render(lastState)
+      return
+    }
+    value.endpoint = normalized
+    ocrSaving = true
+    if (lastState) render(lastState)
+    try {
+      const result = await api.setOcrSettings(value)
+      if (result.ok) ocrDraft = value
+      ocrNotice = { text: result.ok ? 'Security-code settings saved.' : result.message, bad: !result.ok }
+    } finally {
+      ocrSaving = false
+      if (lastState) render(lastState)
+    }
+  }
+  return h(
+    'form',
+    {
+      class: 'ocr-settings',
+      onsubmit: (event) => {
+        event.preventDefault()
+        void save()
+      },
+    },
+    h('h2', {}, 'Portal security code'),
+    h('p', { class: 'muted' }, 'Automatic is the default. It sends only the security-code image to the configured OCR endpoint, never your portal details, cookies or records. Use an endpoint you trust. Manual makes no OCR request.'),
+    h('label', {}, 'Security-code mode', mode),
+    h('label', {}, 'OCR endpoint URL', endpoint),
+    h('p', { id: 'ocr-endpoint-help', class: 'muted' }, `Default: ${DEFAULT_OCR_ENDPOINT}. Run the msrit-scraper OCR service separately for this local address, or enter a trusted HTTPS service. No OCR model is bundled with the app.`),
+    h('p', { id: 'ocr-settings-feedback', class: ocrNotice?.bad ? 'message bad' : 'message', role: 'status' }, ocrNotice?.text ?? (state.scrape.phase === 'running' ? 'Security-code settings can be changed after this fetch finishes.' : 'Settings apply to your next fetch.')),
+    h('button', { disabled, type: 'submit' }, ocrSaving ? 'Saving…' : 'Save security-code settings'),
+  )
+}
+
 function settingsCard(state: AppState): HTMLElement {
   const diagnostics = h('input', { type: 'checkbox', name: 'diagnostics', ...(state.settings.diagnostics ? { checked: true } : {}) })
   diagnostics.addEventListener('change', () => void api.setDiagnostics(diagnostics.checked))
@@ -766,6 +879,7 @@ function settingsCard(state: AppState): HTMLElement {
     'section',
     { class: 'card' },
     h('h2', {}, 'Settings'),
+    ocrSettings(state),
     h(
       'label',
       { class: 'checkbox' },
@@ -840,22 +954,28 @@ function homeScreen(state: AppState): HTMLElement {
 
 function render(state: AppState): void {
   lastState = state
+  const requestId = state.scrape.phase === 'running' ? state.scrape.securityCode?.requestId ?? null : null
+  if (codeRequestId !== requestId) {
+    codeRequestId = requestId
+    draft.code = ''
+  }
+  if (!ocrDraft) ocrDraft = { ...state.settings.ocr }
   if (!ticksReady) {
     ticksReady = true
     for (const name of state.settings.sendSelection) ticks[name] = true
   }
   // Rebuilding the page must not steal the student's cursor while they type.
   const active = document.activeElement
-  const focusName = active instanceof HTMLInputElement ? active.name : ''
+  const focusName = active instanceof HTMLInputElement || active instanceof HTMLSelectElement ? active.name : ''
   const caret = active instanceof HTMLInputElement ? active.selectionStart : null
 
   root.replaceChildren(state.chrome.found ? homeScreen(state) : chromeScreen(state))
 
   if (focusName) {
-    const again = root.querySelector<HTMLInputElement>(`input[name="${focusName}"]`)
-    if (again && again.type !== 'checkbox') {
+    const again = root.querySelector<HTMLInputElement | HTMLSelectElement>(`input[name="${focusName}"], select[name="${focusName}"]`)
+    if (again && !again.disabled) {
       again.focus()
-      if (caret !== null) again.setSelectionRange(caret, caret)
+      if (again instanceof HTMLInputElement && caret !== null) again.setSelectionRange(caret, caret)
     }
   }
   // The code box appears while the student may be elsewhere: put the cursor in it.

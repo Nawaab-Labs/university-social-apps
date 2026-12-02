@@ -1,6 +1,6 @@
 {
   "name": "@university-social/desktop",
-  "version": "0.1.0-test.7",
+  "version": "0.1.0-test.8",
   "private": true,
   "license": "PolyForm-Strict-1.0.0",
   "description": "Better University desktop app: reads your portal records on your own computer.",
@@ -20,7 +20,7 @@
   },
   "dependencies": {
     "electron-updater": "^6.8.11",
-    "msrit-scraper": "file:vendor/msrit-scraper-0.2.0.tgz",
+    "msrit-scraper": "0.3.0",
     "playwright-core": "^1.65.1",
     "semver": "^7.8.6"
   },

@@ -19,10 +19,12 @@ export const IPC = {
   clearCredentials: 'credentials:clear',
   startScrape: 'scrape:start',
   cancelScrape: 'scrape:cancel',
+  useManualSecurityCode: 'scrape:security-code-manual',
   submitSecurityCode: 'scrape:security-code',
   getResults: 'results:get',
   deleteLocalData: 'results:delete',
   setDiagnostics: 'settings:set-diagnostics',
+  setOcrSettings: 'settings:set-ocr',
   signIn: 'account:sign-in',
   cancelSignIn: 'account:cancel-sign-in',
   signOut: 'account:sign-out',
@@ -54,8 +56,36 @@ export interface StepProgress {
   total?: number
 }
 
-/** The portal's own code image, for the student to read and type. */
+export type OcrMode = 'automatic' | 'manual'
+
+export interface OcrSettings {
+  mode: OcrMode
+  endpoint: string
+}
+
+export const DEFAULT_OCR_ENDPOINT = 'http://127.0.0.1:8765/v1/ocr'
+export const OCR_ENDPOINT_GUIDANCE = 'Use HTTPS, or HTTP on localhost, 127.0.0.1 or [::1], without credentials, query or fragment.'
+
+export function normalizeOcrEndpoint(input: unknown): string | null {
+  if (typeof input !== 'string') return null
+  const endpoint = input.trim()
+  if (/[\p{C}\s?#\\]/u.test(endpoint)) return null
+  const authority = /^https?:\/\/([^/]+)/i.exec(endpoint)?.[1]
+  if (!authority || authority.includes('@')) return null
+  try {
+    const url = new URL(endpoint)
+    const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
+    return url.protocol === 'https:' || (url.protocol === 'http:' && loopback) ? url.href : null
+  } catch {
+    return null
+  }
+}
+
+/** An active portal challenge, which may switch from automatic to manual entry. */
 export interface SecurityCodePrompt {
+  requestId: string
+  mode: OcrMode
+  reason?: 'unavailable' | 'abstained' | 'rejected'
   /** Base64 of the image (never logged). */
   imageBase64: string
   mime: 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp'
@@ -93,7 +123,7 @@ export type ScrapeStatus =
   | {
       phase: 'running'
       steps: StepProgress[]
-      /** Set while the app waits for the student to type the code. */
+      /** Set while the app waits for OCR or the student to enter the code. */
       securityCode: SecurityCodePrompt | null
       cancelling: boolean
     }
@@ -103,6 +133,7 @@ export interface AppSettings {
   diagnostics: boolean
   /** The data sets ticked at the last send, so the boxes start the same way. Empty until the first send. */
   sendSelection: PushableDataset[]
+  ocr: OcrSettings
 }
 
 /** The Better University sign-in (DS-04): the student's college Google account. The token itself never reaches the window. */
@@ -280,10 +311,12 @@ export interface DesktopApi {
   clearCredentials(): Promise<ActionResult>
   startScrape(request: ScrapeRequest): Promise<ActionResult>
   cancelScrape(): Promise<ActionResult>
-  submitSecurityCode(code: string): Promise<ActionResult>
+  useManualSecurityCode(requestId: string): Promise<ActionResult>
+  submitSecurityCode(code: string, requestId: string): Promise<ActionResult>
   getResults(): Promise<StoredResults>
   deleteLocalData(): Promise<ActionResult>
   setDiagnostics(on: boolean): Promise<ActionResult>
+  setOcrSettings(options: OcrSettings): Promise<ActionResult>
   signIn(): Promise<ActionResult>
   cancelSignIn(): Promise<ActionResult>
   signOut(): Promise<ActionResult<{ serverNotified: boolean }>>

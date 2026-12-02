@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { describe, expect, it } from 'vitest'
 import { buildPushBody } from '../src/main/desktop/push'
 import { LIBRARY_VERSION } from '../src/main/scraper/version'
@@ -194,9 +195,11 @@ describe('push body (DS-05)', () => {
     expect(body.courses[0]).toEqual({ course_code: 'XX1', sem_id: null, attendance: { percentage: null, total_present: null, total_absent: null, still_to_go: null, records: [] } })
   })
 
-  it('reports the library version of the vendored tarball', () => {
+  it('reports the exact dependency pin and installed npm package version', () => {
     const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { dependencies: Record<string, string> }
-    expect(pkg.dependencies['msrit-scraper']).toBe(`file:vendor/msrit-scraper-${LIBRARY_VERSION}.tgz`)
+    const installed = createRequire(import.meta.url)('msrit-scraper/package.json') as { version: string }
+    expect(pkg.dependencies['msrit-scraper']).toBe(LIBRARY_VERSION)
+    expect(installed.version).toBe(LIBRARY_VERSION)
   })
 })
 

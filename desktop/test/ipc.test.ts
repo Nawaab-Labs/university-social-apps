@@ -1,7 +1,7 @@
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { IPC } from '../src/shared/ipc'
+import { DEFAULT_OCR_ENDPOINT, IPC } from '../src/shared/ipc'
 
 const electron = vi.hoisted(() => ({
   handlers: new Map<string, (event: unknown, ...args: unknown[]) => unknown>(),
@@ -65,6 +65,9 @@ describe('IPC handlers', () => {
     const broadcast = vi.fn()
     const controller = new ScrapeController({
       scrape,
+      createOcrClient: () => ({ signal }) => new Promise((resolve) => {
+        signal?.addEventListener('abort', () => resolve(null), { once: true })
+      }),
       vault,
       store,
       settings,
@@ -143,7 +146,7 @@ describe('IPC handlers', () => {
         credentials: { saved: true, usn: '1XX00YY000' },
         stored: { academics: null, academic_history: null, fee_profile: null },
         scrape: { phase: 'idle', last: null },
-        settings: { diagnostics: false },
+        settings: { diagnostics: false, ocr: { mode: 'automatic', endpoint: DEFAULT_OCR_ENDPOINT } },
       })
       const text = JSON.stringify(state)
       expect(text).not.toContain('58392716')
@@ -244,14 +247,26 @@ describe('IPC handlers', () => {
       expect(hidden.scrape).not.toHaveBeenCalled()
     })
 
-    it('carries the security code to the library and back', async () => {
+    it('requires the current request ID to switch to manual entry and submit a code', async () => {
       const t = build()
       await t.call(IPC.saveCredentials, CREDS)
       await t.call(IPC.startScrape, { feeProfile: false })
       const answer = t.scrapeOptions.onSecurityCode({ image: 'iVBORw0KGgo=', mime: 'image/png', attempt: 1, maxAttempts: 3 })
-      expect((await buildState(t.deps)).scrape).toMatchObject({ phase: 'running', securityCode: { attempt: 1 } })
-      expect(await t.call(IPC.submitSecurityCode, 'k4Pq')).toEqual({ ok: true })
+      const { scrape } = await buildState(t.deps)
+      if (scrape.phase !== 'running' || !scrape.securityCode) throw new Error('No security code prompt')
+      const { requestId } = scrape.securityCode
+      expect(scrape.securityCode).toMatchObject({ attempt: 1, mode: 'automatic' })
+      expect(await t.call(IPC.useManualSecurityCode, {})).toMatchObject({ ok: false, error: 'invalid_input' })
+      expect(await t.call(IPC.useManualSecurityCode, 'stale')).toMatchObject({ ok: false, error: 'not_running' })
+      expect(await t.call(IPC.useManualSecurityCode, requestId)).toEqual({ ok: true })
+      expect((await buildState(t.deps)).scrape).toMatchObject({ securityCode: { requestId, mode: 'manual' } })
+      expect(await t.call(IPC.submitSecurityCode, 'k4Pq')).toMatchObject({ ok: false, error: 'invalid_input' })
+      expect(await t.call(IPC.submitSecurityCode, 'k4Pq', 'stale')).toMatchObject({ ok: false, error: 'not_running' })
+      expect(await t.call(IPC.submitSecurityCode, 1234, requestId)).toMatchObject({ ok: false, error: 'invalid_input' })
+      expect(await t.call(IPC.submitSecurityCode, 'k4Pq', requestId)).toEqual({ ok: true })
       await expect(answer).resolves.toBe('k4Pq')
+      t.finish()
+      await t.controller.whenIdle()
     })
 
     it('cancels', async () => {
@@ -324,6 +339,39 @@ describe('IPC handlers', () => {
       expect((await buildState(t.deps)).settings.diagnostics).toBe(false)
       await t.call(IPC.setDiagnostics, true)
       expect((await buildState(t.deps)).settings.diagnostics).toBe(true)
+    })
+
+    it('validates and persists the selected OCR mode and endpoint', async () => {
+      const t = build()
+      const ocr = { mode: 'manual', endpoint: 'http://localhost:8765/v1/ocr' }
+      expect(await t.call(IPC.setOcrSettings, { ...ocr, endpoint: ` ${ocr.endpoint} ` })).toEqual({ ok: true })
+      expect(t.broadcast).toHaveBeenCalledOnce()
+      expect((await buildState(t.deps)).settings.ocr).toEqual(ocr)
+
+      for (const invalid of [undefined, null, [], {}, { ...ocr, mode: true }, { ...ocr, endpoint: 8 }]) {
+        expect(await t.call(IPC.setOcrSettings, invalid)).toMatchObject({ ok: false, error: 'invalid_input' })
+      }
+      for (const endpoint of [
+        'ftp://localhost/v1/ocr',
+        'http://ocr.example.test/v1/ocr',
+        'http://localhost.example.test/v1/ocr',
+        'http://127.0.0.2/v1/ocr',
+        'https:ocr.example.test/v1/ocr',
+        'https://user:example@ocr.example.test/v1/ocr',
+        'https://@ocr.example.test/v1/ocr',
+        'https://ocr.example.test/v1/ocr?token=example',
+        'https://ocr.example.test/v1/ocr?',
+        'https://ocr.example.test/v1/ocr#example',
+        'https://ocr.example.test/v1/ocr#',
+        'https://ocr.example.test\\v1/ocr',
+        'https://ocr.example.test/v1\n/ocr',
+      ]) {
+        const result = await t.call(IPC.setOcrSettings, { mode: 'automatic', endpoint })
+        expect(result).toMatchObject({ ok: false, error: 'invalid_input' })
+        expect(JSON.stringify(result)).not.toContain(endpoint)
+      }
+      expect((await buildState(t.deps)).settings.ocr).toEqual(ocr)
+      expect(t.broadcast).toHaveBeenCalledOnce()
     })
   })
 

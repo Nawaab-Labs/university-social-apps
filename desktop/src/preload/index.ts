@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import { IPC, type AppState, type CredentialsInput, type DesktopApi, type ScrapeRequest, type SendRequest } from '../shared/ipc'
+import { IPC, type AppState, type CredentialsInput, type DesktopApi, type OcrSettings, type ScrapeRequest, type SendRequest } from '../shared/ipc'
 
 // The only thing the page can reach. No generic `invoke`, no `ipcRenderer`.
 const api: DesktopApi = {
@@ -23,10 +23,12 @@ const api: DesktopApi = {
   clearCredentials: () => ipcRenderer.invoke(IPC.clearCredentials),
   startScrape: (request: ScrapeRequest) => ipcRenderer.invoke(IPC.startScrape, { feeProfile: request.feeProfile === true }),
   cancelScrape: () => ipcRenderer.invoke(IPC.cancelScrape),
-  submitSecurityCode: (code: string) => ipcRenderer.invoke(IPC.submitSecurityCode, String(code)),
+  useManualSecurityCode: (requestId: string) => ipcRenderer.invoke(IPC.useManualSecurityCode, requestId),
+  submitSecurityCode: (code: string, requestId: string) => ipcRenderer.invoke(IPC.submitSecurityCode, code, requestId),
   getResults: () => ipcRenderer.invoke(IPC.getResults),
   deleteLocalData: () => ipcRenderer.invoke(IPC.deleteLocalData),
   setDiagnostics: (on: boolean) => ipcRenderer.invoke(IPC.setDiagnostics, on === true),
+  setOcrSettings: (options: OcrSettings) => ipcRenderer.invoke(IPC.setOcrSettings, { mode: options?.mode, endpoint: options?.endpoint }),
   signIn: () => ipcRenderer.invoke(IPC.signIn),
   cancelSignIn: () => ipcRenderer.invoke(IPC.cancelSignIn),
   signOut: () => ipcRenderer.invoke(IPC.signOut),
