@@ -12,7 +12,7 @@ import { createBrowserOpener } from './google/browser'
 import { registerIpc, sendStateToWindow } from './ipc'
 import { ResultStore } from './resultStore'
 import { ScrapeController } from './scrapeController'
-import { scrape } from './scraper'
+import { createOcrClient, scrape } from './scraper'
 import { LIBRARY_VERSION } from './scraper/version'
 import { createSafeStorageCipher } from './secureStorage'
 import { SettingsStore } from './settings'
@@ -81,6 +81,7 @@ function main(): void {
       const chrome = new ChromeSession(undefined, broadcast)
       const scrapeController = new ScrapeController({
         scrape,
+        createOcrClient,
         vault,
         store,
         settings,
@@ -89,7 +90,7 @@ function main(): void {
         isWindowVisible,
         diagnosticsDir,
         onChange: broadcast,
-        // The portal wants a code: make sure the student sees the window.
+        // Manual entry needs the student's attention.
         onCodeNeeded: showWindow,
       })
       // Requests to Better University and Google are made here, in the main process; the window cannot reach the network.

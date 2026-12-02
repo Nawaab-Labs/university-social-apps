@@ -21,8 +21,12 @@ export interface SecurityCodeRequest {
   signal?: AbortSignal
 }
 
-/** Resolves to what the student typed. Reject to give up (the library ends the login). */
+/** Resolves to the recognized or manually entered code. Reject to end the login. */
 export type SecurityCodeProvider = (request: SecurityCodeRequest) => Promise<string>
+
+/** Recognizes only the code image. Null means the provider abstained. */
+export type OcrRecognizer = (request: Pick<SecurityCodeRequest, 'image' | 'mime' | 'signal'>) => Promise<string | null>
+export type OcrClientFactory = (options: { endpoint: string }) => OcrRecognizer
 
 export interface ScrapeOptions {
   credentials: PortalCredentials
