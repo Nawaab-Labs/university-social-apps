@@ -19,7 +19,7 @@
     "package:linux": "electron-vite build && electron-builder --linux --x64 --publish never"
   },
   "dependencies": {
-    "msrit-scraper": "file:vendor/msrit-scraper-0.1.0.tgz",
+    "msrit-scraper": "file:vendor/msrit-scraper-0.2.0.tgz",
     "playwright-core": "^1.65.1"
   },
   "devDependencies": {

@@ -109,14 +109,13 @@ made without them works as before and shows sign-in as unavailable.
 ### The scraping library
 
 The app reads the portal with
-[`msrit-scraper`](https://github.com/nawaab-code/MSRIT-scraper) (MIT). That
-repository is private for now and the package is not on npm, so this repository
-carries a packed copy: `desktop/vendor/msrit-scraper-0.1.0.tgz` (built with
-`npm pack` at its `main`, commit `e3943c0`), and `desktop/package.json` depends
-on it with `file:vendor/msrit-scraper-0.1.0.tgz`. When the package is published
-to npm this switches to the npm version and the tarball is deleted (PUBLIC-07).
-To refresh the copy, run `npm pack` in the library folder, copy the tarball into
-`desktop/vendor/`, update the file name in `desktop/package.json`, then run
+[`msrit-scraper`](https://github.com/nawaab-code/MSRIT-scraper) (PolyForm Strict
+1.0.0). The app depends on a packed copy kept in this repository:
+`desktop/vendor/msrit-scraper-0.2.0.tgz` (built with `npm pack` at the library's
+`main`, commit `35b5e39`), through `file:vendor/msrit-scraper-0.2.0.tgz` in
+`desktop/package.json`. To refresh it, run `npm pack` in the library, copy the
+tarball into `desktop/vendor/`, update the file name in `desktop/package.json`
+and `LIBRARY_VERSION` in `desktop/src/main/scraper/version.ts`, then run
 `npm install`.
 
 ### Checks
@@ -256,7 +255,7 @@ source-available licence. In plain words:
 Please read [LICENSE](LICENSE) for the exact terms; it is the legal text, and
 this summary is not.
 
-The bundled `msrit-scraper` 0.1.0 package is a separate work under the MIT
+The bundled `msrit-scraper` 0.2.0 package is under the same PolyForm Strict
 licence; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ### Name and logo
