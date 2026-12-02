@@ -1,7 +1,7 @@
 import { PUSHABLE_DATASETS, type AcademicHistory, type Academics, type FeeProfile, type PushableDataset } from '../../shared/datasets'
 import { DEFAULT_OCR_ENDPOINT, OCR_ENDPOINT_GUIDANCE, normalizeOcrEndpoint, type AppState, type DesktopApi, type LastScrape, type OcrSettings, type ScrapeStatus, type SecondFactorType, type SendHistoryEntry, type SendOutcome, type StepId, type StepProgress, type StoredResults } from '../../shared/ipc'
 import { buildParts, describeLeftOut, leftOutTotal, summarizeParts } from '../../shared/pushBody'
-import { asksForKeychainAccess, livesInSentence, noKeychainHelp, platformFromUserAgent } from '../../shared/wording'
+import { asksForKeychainAccess, detailsSavedMessage, detailsStorageSentence, keychainPromptHint, diagnosticsOffWhileRefused, keychainRefusedNotice, keychainStillRefused, livesInSentence, noKeychainHelp, platformFromUserAgent } from '../../shared/wording'
 
 declare global {
   interface Window {
@@ -123,7 +123,7 @@ function setupCard(state: AppState): HTMLElement {
   factorValue.addEventListener('input', () => (draft.factorValue = factorValue.value))
 
   card.append(
-    h('p', { class: 'muted' }, 'The portal asks for these when you sign in. They are kept encrypted by your operating system and used only to sign in to the college portal.'),
+    h('p', { class: 'muted' }, detailsStorageSentence(state.keychain)),
     h('label', {}, 'USN', usn),
     h('label', { class: 'dob' }, 'Date of birth', dob),
     h('label', {}, 'Second factor', factorType),
@@ -140,7 +140,7 @@ function setupCard(state: AppState): HTMLElement {
             secondFactor: { type: draft.factorType, value: draft.factorValue },
           })
           if (result.ok) Object.assign(draft, { usn: '', dob: '', factorValue: '' })
-          say(result.ok ? 'Saved to your keychain.' : result.message, !result.ok)
+          say(result.ok ? detailsSavedMessage(state.keychain) : result.message, !result.ok)
         },
       },
       'Save',
@@ -877,7 +877,8 @@ function ocrSettings(state: AppState): HTMLElement {
 }
 
 function settingsCard(state: AppState): HTMLElement {
-  const diagnostics = h('input', { type: 'checkbox', name: 'diagnostics', ...(state.settings.diagnostics ? { checked: true } : {}) })
+  const refused = state.keychain === 'refused'
+  const diagnostics = h('input', { type: 'checkbox', name: 'diagnostics', ...(state.settings.diagnostics ? { checked: true } : {}), ...(refused ? { disabled: true } : {}) })
   diagnostics.addEventListener('change', () => void api.setDiagnostics(diagnostics.checked))
   return h(
     'section',
@@ -894,6 +895,7 @@ function settingsCard(state: AppState): HTMLElement {
         'Save diagnostic snapshots when a fetch fails. They are copies of portal pages and contain your personal data, kept unencrypted on this computer until you choose “Delete local data” or “Forget my details”, which both delete them. They can show the details you typed on the portal’s page. Off unless you turn it on.',
       ),
     ),
+    refused ? h('p', { class: 'muted' }, diagnosticsOffWhileRefused()) : null,
     h('p', {}, h('span', { class: state.chrome.found ? 'pill ok' : 'pill bad' }, state.chrome.found ? 'Chrome found' : 'No Chrome'), state.chrome.found ? ` ${state.chrome.path}` : ''),
     updateSettingsRow(state),
     state.credentials.saved || state.account.user || state.send.history.count > 0
@@ -937,6 +939,25 @@ function settingsCard(state: AppState): HTMLElement {
   )
 }
 
+/** Shown while the student has refused keychain access: the app works, but keeps nothing. */
+function keychainRefusedCard(state: AppState): HTMLElement | null {
+  if (state.keychain !== 'refused') return null
+  const { title, body } = keychainRefusedNotice(state.platform)
+  const button = h(
+    'button',
+    {
+      class: 'primary',
+      onclick: async (event) => {
+        ;(event.currentTarget as HTMLButtonElement).disabled = true
+        const result = await api.saveToKeychain()
+        say(result.ok ? 'Saved to your keychain.' : result.error === 'keychain_refused' ? keychainStillRefused(state.platform) : result.message, !result.ok)
+      },
+    },
+    'Save my details',
+  )
+  return h('section', { class: 'card' }, h('h2', {}, title), h('p', { class: 'muted' }, body), button)
+}
+
 function homeScreen(state: AppState): HTMLElement {
   return h(
     'div',
@@ -944,6 +965,7 @@ function homeScreen(state: AppState): HTMLElement {
     h('h1', {}, 'Better University'),
     h('p', { class: 'muted' }, livesInSentence(state.appVersion, state.platform)),
     h('p', { class: notice?.bad ? 'message bad' : 'message' }, notice?.text ?? ''),
+    keychainRefusedCard(state),
     updateCard(state),
     state.credentials.saved ? fetchCard(state) : setupCard(state),
     resultsCard(state),
@@ -1015,7 +1037,7 @@ const keychainHint = setTimeout(() => {
   if (lastState || !asksForKeychainAccess(platformFromUserAgent(navigator.userAgent))) return
   root.replaceChildren(
     h('p', { class: 'muted' }, 'Starting…'),
-    h('p', {}, 'If your computer asks to let Better University use its “Safe Storage” key in your keychain, choose Allow. The app keeps your details encrypted with that key.'),
+    h('p', {}, keychainPromptHint()),
   )
 }, 2500)
 void api.getState().then((state) => {

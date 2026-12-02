@@ -19,7 +19,7 @@ import type { PushController } from './desktop/push'
 import type { ResultStore } from './resultStore'
 import type { ScrapeController } from './scrapeController'
 import { ChromeNotInstalledError } from './scraper/errors'
-import { SecureStorageDecryptError, SecureStorageUnavailableError, type Cipher } from './secureStorage'
+import { SecureStorageDecryptError, SecureStorageUnavailableError, saveSessionToKeychain, type Cipher } from './secureStorage'
 import type { SettingsStore } from './settings'
 import type { UpdateController } from './updateController'
 import { isTrustedUrl } from './window'
@@ -51,6 +51,7 @@ function fail(error: ActionError, message: string): Failure {
 export async function buildState(deps: IpcDeps): Promise<AppState> {
   const chromePath = await findChrome()
   const secureAvailable = await deps.cipher.isAvailable()
+  const keychain = deps.cipher.keychain ? await deps.cipher.keychain.status() : secureAvailable ? 'ready' : 'unavailable'
   let credentials: AppState['credentials'] = { saved: false }
   if (secureAvailable) {
     try {
@@ -79,6 +80,7 @@ export async function buildState(deps: IpcDeps): Promise<AppState> {
     chrome: chromePath ? { found: true, path: chromePath } : { found: false, downloadUrl: CHROME_DOWNLOAD_URL },
     chromeRunning: deps.chrome.running,
     secureStorageAvailable: secureAvailable,
+    keychain,
     credentials,
     stored,
     scrape: deps.scrape.state,
@@ -178,6 +180,22 @@ export function createHandlers(deps: IpcDeps, broadcast: () => void): Record<str
           return fail('secure_storage_unavailable', 'This computer has no keychain to keep your details safely.')
         }
         console.error('saving credentials failed:', error instanceof Error ? error.name : 'unknown')
+        return fail('failed', 'Could not save your details.')
+      }
+    },
+
+    // "Save my details", offered after the student refused keychain access: ask again, then write this run's
+    // details and records to disk, encrypted.
+    [IPC.saveToKeychain]: async (): Promise<ActionResult> => {
+      if (deps.scrape.running) return fail('scrape_running', 'A fetch is running. Wait for it to finish.')
+      try {
+        const status = await saveSessionToKeychain(deps.cipher)
+        broadcast()
+        if (status === 'ready') return { ok: true }
+        if (status === 'unavailable') return fail('secure_storage_unavailable', 'This computer has no keychain to keep your details safely.')
+        return fail('keychain_refused', 'The keychain still refused, so nothing was saved.')
+      } catch (error) {
+        console.error('saving to the keychain failed:', error instanceof Error ? error.name : 'unknown')
         return fail('failed', 'Could not save your details.')
       }
     },

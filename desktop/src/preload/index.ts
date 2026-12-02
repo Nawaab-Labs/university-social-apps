@@ -21,6 +21,7 @@ const api: DesktopApi = {
       secondFactor: { type: String(input.secondFactor.type), value: String(input.secondFactor.value) },
     }),
   clearCredentials: () => ipcRenderer.invoke(IPC.clearCredentials),
+  saveToKeychain: () => ipcRenderer.invoke(IPC.saveToKeychain),
   startScrape: (request: ScrapeRequest) => ipcRenderer.invoke(IPC.startScrape, { feeProfile: request.feeProfile === true }),
   cancelScrape: () => ipcRenderer.invoke(IPC.cancelScrape),
   useManualSecurityCode: (requestId: string) => ipcRenderer.invoke(IPC.useManualSecurityCode, requestId),

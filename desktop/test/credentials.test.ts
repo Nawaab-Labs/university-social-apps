@@ -34,6 +34,18 @@ function fakeSafeStorage(overrides: Partial<SafeStorageLike> = {}): SafeStorageL
   }
 }
 
+/**
+ * Wraps a fake `decryptStringAsync` so it only misbehaves for the stored file: the cipher's own
+ * start-up check (a throwaway string) must still pass, as it does for a keychain that works but
+ * holds a different key from the one that wrote the file.
+ */
+function exceptForProbe(fake: SafeStorageLike['decryptStringAsync']): SafeStorageLike['decryptStringAsync'] {
+  return async (data) => {
+    const text = Buffer.from(data.subarray('FAKEKEYCHAIN:'.length).toString(), 'base64').toString()
+    return text === 'better-university-keychain-probe' ? { result: text, shouldReEncrypt: false } : fake(data)
+  }
+}
+
 describe('CredentialVault', () => {
   const tmp = useTempDir()
   const file = () => join(tmp.path(), 'credentials.bin')
@@ -46,7 +58,8 @@ describe('CredentialVault', () => {
     const keychain = fakeSafeStorage()
     const vault = new CredentialVault(createSafeStorageCipher(keychain), file())
     await vault.save(CREDS)
-    expect(keychain.encryptStringAsync).toHaveBeenCalledOnce()
+    // The cipher tries the keychain once with a throwaway string before the first real save.
+    expect(keychain.encryptStringAsync.mock.calls.at(-1)?.[0]).toContain(USN)
     expect(await vault.load()).toEqual(CREDS)
   })
 
@@ -131,7 +144,7 @@ describe('CredentialVault', () => {
   })
 
   it('refuses to save when the keychain is unavailable', async () => {
-    const vault = new CredentialVault(createSafeStorageCipher(fakeSafeStorage({ isAsyncEncryptionAvailable: async () => false })), file())
+    const vault = new CredentialVault(createSafeStorageCipher(fakeSafeStorage({ isAsyncEncryptionAvailable: async () => false }), 'linux'), file())
     await expect(vault.save(CREDS)).rejects.toBeInstanceOf(SecureStorageUnavailableError)
     await expect(readFile(file())).rejects.toMatchObject({ code: 'ENOENT' })
   })
@@ -148,7 +161,7 @@ describe('CredentialVault', () => {
     const writer = new CredentialVault(createSafeStorageCipher(fakeSafeStorage()), file())
     await writer.save(CREDS)
     const stranger = fakeSafeStorage({
-      decryptStringAsync: vi.fn(async () => {
+      decryptStringAsync: exceptForProbe(async () => {
         throw new Error('wrong key')
       }),
     })
@@ -161,7 +174,7 @@ describe('CredentialVault', () => {
       .fn()
       .mockResolvedValueOnce({ result: 'stale', shouldReEncrypt: true })
       .mockResolvedValueOnce({ result: JSON.stringify(CREDS), shouldReEncrypt: false })
-    const keychain = fakeSafeStorage({ decryptStringAsync: decrypt })
+    const keychain = fakeSafeStorage({ decryptStringAsync: exceptForProbe(decrypt) })
     const vault = new CredentialVault(createSafeStorageCipher(keychain), file())
     await vault.save(CREDS)
     expect(await vault.load()).toEqual(CREDS)
@@ -170,7 +183,7 @@ describe('CredentialVault', () => {
 
   it('treats a file from before DESK-08 (USN and password) as nothing saved', async () => {
     const decrypt = vi.fn(async () => ({ result: JSON.stringify({ usn: USN, password: 'x' }), shouldReEncrypt: false }))
-    const keychain = fakeSafeStorage({ decryptStringAsync: decrypt })
+    const keychain = fakeSafeStorage({ decryptStringAsync: exceptForProbe(decrypt) })
     const vault = new CredentialVault(createSafeStorageCipher(keychain), file())
     await vault.save(CREDS)
     expect(await vault.load()).toBeNull()

@@ -40,6 +40,15 @@ Fetch the binary once with `node node_modules/electron/install.js`.
 1. The first time, the app asks for your USN, date of birth and the portal's
    second factor (father's or mother's mobile digits, or ABC ID). They are kept
    only in your operating system's keychain; **Forget my details** removes them.
+   On a Mac, the first launch asks to let Better University use “Better
+   University Safe Storage” in your keychain: choose **Always Allow**. **Allow**
+   lasts only until you quit, so the question returns every time. If you choose
+   **Deny**, the app still works for that run: you can sign in and fetch, but your
+   details and records stay in memory only, are forgotten when you quit, and
+   nothing secret is written to disk (diagnostics snapshots are switched off
+   too). A notice on the home screen says so and has **Save my details**, which
+   asks the keychain again and, if you now allow it, saves what the app is
+   holding.
 2. **Fetch my records** opens your installed Google Chrome in a visible window
    and signs in to the college portal. You must be at the computer: the app
    never signs in in the background, and it will not start unless its window is
@@ -429,8 +438,11 @@ never checks for updates.
 - **Secrets stay encrypted.** The portal USN, date of birth and second factor,
   the Better University session, the send history and the scraped results are
   written only after encryption with Electron `safeStorage`, whose key is in the
-  OS keychain. On Linux, with no keyring, the app refuses to store them. Nothing
-  logs them.
+  OS keychain. On Linux, with no keyring, the app refuses to store them. If the
+  keychain exists but refuses access (a macOS **Deny**), the same stores keep
+  their contents in memory for that run only, never on disk, and a window notice
+  offers **Save my details** to ask again (`desktop/src/main/secureStorage.ts`).
+  Nothing logs them.
 - **Requests come from the main process only.** The window cannot reach the
   network. Google, Better University and this repository's GitHub releases
   (updates) are called from `desktop/src/main` (`google/`, `desktop/`,

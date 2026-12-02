@@ -44,7 +44,7 @@ export interface ScrapeControllerDeps {
   vault: { load(): Promise<PortalCredentials | null> }
   store: { save<K extends DatasetName>(dataset: K, value: DatasetMap[K]): Promise<void> }
   settings: { get(): Promise<Pick<AppSettings, 'diagnostics' | 'ocr'>> }
-  cipher: { isAvailable(): Promise<boolean> }
+  cipher: { isAvailable(): Promise<boolean>; keychain?: { status(): Promise<string> } }
   findChrome(): Promise<string | null>
   /** True while the app window is showing: the student is at the computer and looking at it. */
   isWindowVisible(): boolean
@@ -123,7 +123,11 @@ export class ScrapeController {
       }
       const credentials = await this.deps.vault.load()
       if (!credentials) return this.release(fail('no_credentials', 'Save your portal details first.'))
-      const { diagnostics, ocr } = await this.deps.settings.get()
+      const settings = await this.deps.settings.get()
+      const { ocr } = settings
+      // Snapshots are page copies on disk, in plain text, and can show the typed details. While the keychain
+      // is refused the app promises that nothing secret is written, so the setting is ignored (DESK-20).
+      const diagnostics = settings.diagnostics && (await this.deps.cipher.keychain?.status()) !== 'refused'
 
       const wanted = stagesFor(request)
       const abort = new AbortController()
