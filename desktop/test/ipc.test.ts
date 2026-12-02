@@ -262,6 +262,26 @@ describe('IPC handlers', () => {
       expect(t.broadcast).toHaveBeenCalled()
     })
 
+    it('ignores the diagnostics setting while refused, so no page snapshot can reach the disk', async () => {
+      const refused = build({ cipher: createSafeStorageCipher(flippable({ give: false }), 'darwin') })
+      await refused.settings.setDiagnostics(true)
+      await refused.call(IPC.saveCredentials, CREDS)
+      await refused.call(IPC.startScrape, { feeProfile: false })
+      expect(refused.scrapeOptions.diagnosticsDir).toBeUndefined()
+      expect(refused.scrapeOptions.log).toBeUndefined()
+      refused.controller.cancel()
+      await refused.controller.whenIdle()
+
+      // With a working keychain the same setting still turns snapshots on.
+      const ready = build({ cipher: createSafeStorageCipher(flippable({ give: true }), 'darwin') })
+      await ready.settings.setDiagnostics(true)
+      await ready.call(IPC.saveCredentials, CREDS)
+      await ready.call(IPC.startScrape, { feeProfile: false })
+      expect(ready.scrapeOptions.diagnosticsDir).toBe(ready.diagnosticsDir)
+      ready.controller.cancel()
+      await ready.controller.whenIdle()
+    })
+
     it('does not save during a fetch, and says there is no keychain when there is none', async () => {
       const running = build({ cipher: createSafeStorageCipher(flippable({ give: false }), 'darwin') })
       await running.call(IPC.saveCredentials, CREDS)

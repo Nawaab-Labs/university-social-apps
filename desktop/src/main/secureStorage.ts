@@ -45,8 +45,16 @@ export type KeychainStatus = 'ready' | 'refused' | 'unavailable'
 export interface KeychainControl {
   /** Asks the keychain once (this is what makes macOS show its prompt) and remembers the answer. */
   status(): Promise<KeychainStatus>
-  /** Asks again after a refusal. Resolves to the new status. */
+  /** The status once known, or null before the first answer. Synchronous, so a caller can act on it with no gap. */
+  current(): KeychainStatus | null
+  /**
+   * Asks again after a refusal. Only checks: a `ready` answer is not published (`status` and `current`
+   * keep saying `refused`) until `commit`, so stores keep writing to memory while it is moved to disk.
+   * Calls made while one is under way share it.
+   */
   retry(): Promise<KeychainStatus>
+  /** Publish the `ready` that the last `retry` found. */
+  commit(): void
   /** Secrets for this run only, by the path of the file they would have been written to. Plain text; never written. */
   readonly memory: Map<string, string>
 }
@@ -86,6 +94,9 @@ const PROBE_TEXT = 'better-university-keychain-probe'
 
 class KeychainCipher implements Cipher {
   private answer: Promise<KeychainStatus> | null = null
+  private known: KeychainStatus | null = null
+  private retrying: Promise<KeychainStatus> | null = null
+  private verified = false
   private driver: 'async' | 'sync' = 'async'
   readonly memory = new Map<string, string>()
   readonly keychain: KeychainControl
@@ -95,8 +106,10 @@ class KeychainCipher implements Cipher {
     private readonly platform: NodeJS.Platform,
   ) {
     this.keychain = {
-      status: () => (this.answer ??= this.probeAsync()),
-      retry: () => this.retry(),
+      status: () => (this.answer ??= this.probeAsync().then((status) => (this.known = status))),
+      current: () => this.known,
+      retry: () => (this.retrying ??= this.recheck().finally(() => (this.retrying = null))),
+      commit: () => this.commit(),
       memory: this.memory,
     }
   }
@@ -149,18 +162,28 @@ class KeychainCipher implements Cipher {
     }
   }
 
-  private async retry(): Promise<KeychainStatus> {
+  private async recheck(): Promise<KeychainStatus> {
     const before = await this.keychain.status()
     if (before !== 'refused') return before
-    const next = (async (): Promise<KeychainStatus> => {
-      const viaAsync = await this.probeAsync()
-      if (viaAsync === 'ready') return 'ready'
-      if (await this.probeSync()) return 'ready'
-      this.driver = 'async'
-      return viaAsync === 'unavailable' ? 'unavailable' : 'refused'
-    })()
-    this.answer = next
-    return next
+    const viaAsync = await this.probeAsync()
+    if (viaAsync === 'ready' || (await this.probeSync())) {
+      this.verified = true
+      return 'ready'
+    }
+    this.driver = 'async'
+    if (viaAsync === 'unavailable') this.settle('unavailable')
+    return viaAsync === 'unavailable' ? 'unavailable' : 'refused'
+  }
+
+  private settle(status: KeychainStatus): void {
+    this.known = status
+    this.answer = Promise.resolve(status)
+  }
+
+  private commit(): void {
+    if (!this.verified) return
+    this.verified = false
+    this.settle('ready')
   }
 }
 
@@ -171,22 +194,18 @@ export function createSafeStorageCipher(
   return new KeychainCipher(safeStorage, platform)
 }
 
-/** The memory to use instead of the disk: only while the keychain has refused access. */
-async function memoryWhenRefused(cipher: Cipher): Promise<Map<string, string> | null> {
+/**
+ * The memory to use instead of the disk, only while the keychain has refused access. Synchronous on
+ * purpose: callers ask `status()` first (so the keychain has answered once) and then act with no
+ * `await` in between, so the answer cannot change under them while "Save my details" moves memory to disk.
+ */
+function memoryNow(cipher: Cipher): Map<string, string> | null {
   const keychain = cipher.keychain
-  return keychain && (await keychain.status()) === 'refused' ? keychain.memory : null
+  return keychain && keychain.current() === 'refused' ? keychain.memory : null
 }
 
-/** Write `text` encrypted, atomically, readable by the owner only. */
-export async function writeEncryptedFile(cipher: Cipher, filePath: string, text: string): Promise<void> {
-  if (!(await cipher.isAvailable())) throw new SecureStorageUnavailableError()
-  // Refused keychain: keep it for this run only. Nothing secret goes to disk unencrypted, or encrypted
-  // with a key that would die with the process.
-  const memory = await memoryWhenRefused(cipher)
-  if (memory) {
-    memory.set(filePath, text)
-    return
-  }
+/** Encrypt `text` and replace the file atomically, readable by the owner only. */
+async function writeSealedFile(cipher: Cipher, filePath: string, text: string): Promise<void> {
   const encrypted = await cipher.encrypt(text)
   await mkdir(dirname(filePath), { recursive: true, mode: 0o700 })
   const tempPath = `${filePath}.${process.pid}.tmp`
@@ -199,9 +218,23 @@ export async function writeEncryptedFile(cipher: Cipher, filePath: string, text:
   }
 }
 
+/** Write `text` encrypted, atomically, readable by the owner only. */
+export async function writeEncryptedFile(cipher: Cipher, filePath: string, text: string): Promise<void> {
+  if (!(await cipher.isAvailable())) throw new SecureStorageUnavailableError()
+  // Refused keychain: keep it for this run only. Nothing secret goes to disk unencrypted, or encrypted
+  // with a key that would die with the process.
+  const memory = memoryNow(cipher)
+  if (memory) {
+    memory.set(filePath, text)
+    return
+  }
+  await writeSealedFile(cipher, filePath, text)
+}
+
 /** Read and decrypt. Resolves to null when the file does not exist. */
 export async function readEncryptedFile(cipher: Cipher, filePath: string): Promise<string | null> {
-  const memory = await memoryWhenRefused(cipher)
+  await cipher.keychain?.status()
+  const memory = memoryNow(cipher)
   // A file from an earlier run stays on disk, locked, until the keychain lets us read it.
   if (memory) return memory.get(filePath) ?? null
   let data: Buffer
@@ -228,15 +261,31 @@ export async function removeFile(filePath: string, cipher?: Cipher): Promise<voi
 /**
  * "Save my details": ask the keychain again and, if it now agrees, write what this run holds in memory to
  * disk, encrypted. Resolves to the keychain's status; on anything but `ready` nothing has changed.
+ *
+ * Stores keep writing to memory until the very end, so a value changed while this runs is written again
+ * (each entry is read just before it is written, and passes repeat until nothing differs from what is on
+ * disk), and an entry forgotten meanwhile is not brought back. Only then does memory empty and the
+ * keychain count as ready, with no `await` between the last check and that switch.
  */
 export async function saveSessionToKeychain(cipher: Cipher): Promise<KeychainStatus> {
   const keychain = cipher.keychain
   if (!keychain) return (await cipher.isAvailable()) ? 'ready' : 'unavailable'
   const status = await keychain.retry()
   if (status !== 'ready') return status
-  for (const [filePath, text] of [...keychain.memory]) {
-    await writeEncryptedFile(cipher, filePath, text)
-    keychain.memory.delete(filePath)
+  const written = new Map<string, string>()
+  for (;;) {
+    const pending = [...keychain.memory.keys()].filter((filePath) => keychain.memory.get(filePath) !== written.get(filePath))
+    if (pending.length === 0) break
+    for (const filePath of pending) {
+      const text = keychain.memory.get(filePath)
+      if (text === undefined) continue
+      await writeSealedFile(cipher, filePath, text)
+      written.set(filePath, text)
+      // Forgotten while it was being written: do not bring it back.
+      if (!keychain.memory.has(filePath)) await rm(filePath, { force: true })
+    }
   }
+  keychain.memory.clear()
+  keychain.commit()
   return status
 }

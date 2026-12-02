@@ -1,7 +1,7 @@
 import { PUSHABLE_DATASETS, type AcademicHistory, type Academics, type FeeProfile, type PushableDataset } from '../../shared/datasets'
 import { DEFAULT_OCR_ENDPOINT, OCR_ENDPOINT_GUIDANCE, normalizeOcrEndpoint, type AppState, type DesktopApi, type LastScrape, type OcrSettings, type ScrapeStatus, type SecondFactorType, type SendHistoryEntry, type SendOutcome, type StepId, type StepProgress, type StoredResults } from '../../shared/ipc'
 import { buildParts, describeLeftOut, leftOutTotal, summarizeParts } from '../../shared/pushBody'
-import { asksForKeychainAccess, detailsSavedMessage, detailsStorageSentence, keychainPromptHint, keychainRefusedNotice, keychainStillRefused, livesInSentence, noKeychainHelp, platformFromUserAgent } from '../../shared/wording'
+import { asksForKeychainAccess, detailsSavedMessage, detailsStorageSentence, keychainPromptHint, diagnosticsOffWhileRefused, keychainRefusedNotice, keychainStillRefused, livesInSentence, noKeychainHelp, platformFromUserAgent } from '../../shared/wording'
 
 declare global {
   interface Window {
@@ -877,7 +877,8 @@ function ocrSettings(state: AppState): HTMLElement {
 }
 
 function settingsCard(state: AppState): HTMLElement {
-  const diagnostics = h('input', { type: 'checkbox', name: 'diagnostics', ...(state.settings.diagnostics ? { checked: true } : {}) })
+  const refused = state.keychain === 'refused'
+  const diagnostics = h('input', { type: 'checkbox', name: 'diagnostics', ...(state.settings.diagnostics ? { checked: true } : {}), ...(refused ? { disabled: true } : {}) })
   diagnostics.addEventListener('change', () => void api.setDiagnostics(diagnostics.checked))
   return h(
     'section',
@@ -894,6 +895,7 @@ function settingsCard(state: AppState): HTMLElement {
         'Save diagnostic snapshots when a fetch fails. They are copies of portal pages and contain your personal data, kept unencrypted on this computer until you choose “Delete local data” or “Forget my details”, which both delete them. They can show the details you typed on the portal’s page. Off unless you turn it on.',
       ),
     ),
+    refused ? h('p', { class: 'muted' }, diagnosticsOffWhileRefused()) : null,
     h('p', {}, h('span', { class: state.chrome.found ? 'pill ok' : 'pill bad' }, state.chrome.found ? 'Chrome found' : 'No Chrome'), state.chrome.found ? ` ${state.chrome.path}` : ''),
     updateSettingsRow(state),
     state.credentials.saved || state.account.user || state.send.history.count > 0

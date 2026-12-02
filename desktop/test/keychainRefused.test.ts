@@ -256,4 +256,99 @@ describe('Save my details', () => {
     await writeEncryptedFile(cipher, join(tmp.path(), 'a.bin'), 'x')
     expect(await readEncryptedFile(cipher, join(tmp.path(), 'a.bin'))).toBe('x')
   })
+
+  it('two clicks share one check, not two keychain prompts', async () => {
+    const state = { give: false }
+    let probes = 0
+    const cipher = createSafeStorageCipher(
+      keychain(state, {
+        encryptStringAsync: async (plain) => {
+          probes += 1
+          await new Promise((resolve) => setTimeout(resolve, 20))
+          if (!state.give) throw new Error('refused')
+          return seal(plain)
+        },
+      }),
+      'darwin',
+    )
+    await cipher.keychain!.status()
+    const afterFirstProbe = probes
+    state.give = true
+    const [a, b] = await Promise.all([saveSessionToKeychain(cipher), saveSessionToKeychain(cipher)])
+    expect([a, b]).toEqual(['ready', 'ready'])
+    expect(probes - afterFirstProbe).toBe(1)
+  })
+
+  it('does not count as saved until memory has been moved to disk', async () => {
+    const state = { give: false }
+    const cipher = createSafeStorageCipher(keychain(state), 'darwin')
+    const path = join(tmp.path(), 'credentials.bin')
+    await new CredentialVault(cipher, path).save(CREDS)
+    state.give = true
+    const saving = saveSessionToKeychain(cipher)
+    // Checked, but not published: stores still write to memory while the move is under way.
+    await cipher.keychain!.retry()
+    expect(cipher.keychain!.current()).toBe('refused')
+    await saving
+    expect(cipher.keychain!.current()).toBe('ready')
+  })
+
+  it('writes a value changed during the save, not the older one it started with', async () => {
+    const state = { give: false }
+    const calls: string[] = []
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    const cipher = createSafeStorageCipher(
+      keychain(state, {
+        encryptStringAsync: async (plain) => {
+          if (!state.give) throw new Error('refused')
+          calls.push(plain)
+          // The first real write waits, so a newer value can arrive in the meantime.
+          if (plain === 'old') await gate
+          return seal(plain)
+        },
+      }),
+      'darwin',
+    )
+    const path = join(tmp.path(), 'a.bin')
+    await writeEncryptedFile(cipher, path, 'old')
+    state.give = true
+    const saving = saveSessionToKeychain(cipher)
+    await vi.waitFor(() => expect(calls).toContain('old'))
+    await writeEncryptedFile(cipher, path, 'new')
+    release()
+    expect(await saving).toBe('ready')
+    expect(calls.at(-1)).toBe('new')
+    expect(await readEncryptedFile(cipher, path)).toBe('new')
+    expect(cipher.keychain!.memory.size).toBe(0)
+  })
+
+  it('does not bring back an entry that was forgotten during the save', async () => {
+    const state = { give: false }
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    let waiting = false
+    const cipher = createSafeStorageCipher(
+      keychain(state, {
+        encryptStringAsync: async (plain) => {
+          if (!state.give) throw new Error('refused')
+          if (plain === 'secret') {
+            waiting = true
+            await gate
+          }
+          return seal(plain)
+        },
+      }),
+      'darwin',
+    )
+    const path = join(tmp.path(), 'a.bin')
+    await writeEncryptedFile(cipher, path, 'secret')
+    state.give = true
+    const saving = saveSessionToKeychain(cipher)
+    await vi.waitFor(() => expect(waiting).toBe(true))
+    await removeFile(path, cipher)
+    release()
+    await saving
+    await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
 })

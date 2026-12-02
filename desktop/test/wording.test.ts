@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { asksForKeychainAccess, detailsSavedMessage, detailsStorageSentence, keychainPromptHint, keychainRefusedNotice, keychainStillRefused, livesInSentence, noKeychainHelp, platformFromUserAgent, whereItLives } from '../src/shared/wording'
+import { asksForKeychainAccess, diagnosticsOffWhileRefused, detailsSavedMessage, detailsStorageSentence, keychainPromptHint, keychainRefusedNotice, keychainStillRefused, livesInSentence, noKeychainHelp, platformFromUserAgent, whereItLives } from '../src/shared/wording'
 
 describe('wording per platform', () => {
   it('names the right place the app lives', () => {
@@ -53,6 +53,21 @@ describe('keychain wording (DESK-20)', () => {
     expect(mac.body).toContain('Save my details')
     expect(mac.body).toContain('“Always Allow”')
     expect(keychainRefusedNotice('linux').body).not.toMatch(/Mac|Always Allow/)
+  })
+
+  it('does not promise a prompt on Windows, which has none', () => {
+    const win = keychainRefusedNotice('win32')
+    expect(win.body).not.toMatch(/asks|prompt|Always Allow|Mac|Deny/)
+    expect(win.body).toMatch(/Windows/)
+    expect(win.body).toContain('Save my details')
+    expect(keychainStillRefused('win32')).not.toMatch(/asks|Always Allow|Mac/)
+    expect(keychainStillRefused('win32')).toMatch(/Sign out of Windows/)
+    expect(keychainRefusedNotice('linux').body).toMatch(/allow access when your computer asks/)
+  })
+
+  it('says why diagnostics are off while refused', () => {
+    expect(diagnosticsOffWhileRefused()).toMatch(/switched off/)
+    expect(diagnosticsOffWhileRefused()).toMatch(/disk/)
   })
 
   it('says what to do when the keychain still refuses', () => {
