@@ -265,7 +265,7 @@ jobs:
           deb=$(cd release && ls -- *.deb)
           files=$(cd release && ls -- *.dmg *.zip | sed 's/^/- `/; s/$/`/')
           cat > notes.md <<EOF
-          **Test builds** of the Better University desktop app, version \`$version\`. The macOS app is signed by Nawaab Labs and notarized by Apple. Do not give these to anyone who has not been asked to test.
+          **Test builds** of the Better University desktop app, version \`$version\`. The macOS app is signed by Nawaab Labs and notarized by Apple. These are early test builds: things can change or break between versions. Report problems in this repository's Issues.
 
           ## macOS
 
