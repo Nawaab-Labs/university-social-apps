@@ -1,22 +1,154 @@
-# university-social-apps
+# Better University desktop app
 
-Client apps for Better University, the MSRIT student app. The desktop app is
-at its first test builds: they are for students who were asked to try them, and
-there is no stable release yet. See [Test builds](#test-builds). To report a
-security problem, read [SECURITY.md](SECURITY.md).
+Better University is the MSRIT student app. This desktop app reads your
+attendance, CIE marks and exam results from the college portal **on your own
+computer**, with your own Google Chrome, and can send them to your Better
+University account when you click **Send**.
 
-| Folder | What | State |
+> **Early test builds.** These are test releases for students who were asked to
+> try them. They can change or break between versions. If something goes wrong,
+> [open an issue](https://github.com/Nawaab-Labs/university-social-apps/issues).
+> For a security problem, read [SECURITY.md](SECURITY.md).
+
+## Download
+
+All files are on the [Releases page](https://github.com/Nawaab-Labs/university-social-apps/releases).
+Open the newest release ("Desktop test build") and pick the file that matches
+your computer. Replace `<version>` with the version in the file names.
+
+| Your computer | File to pick | Notes |
 | --- | --- | --- |
-| `desktop/` | Electron tray app that reads a student's portal records on their own computer, with their own Google Chrome | shell (DESK-07), fetch flow (DESK-08), sign-in and send (DESK-09) |
-| `ios/`, `android/` | Mobile apps | later |
+| **macOS, Apple Silicon** (M1, M2, M3, M4) | `Better-University-<version>-mac-arm64.dmg` | Apple menu → **About This Mac** → **Chip** says "Apple M…" |
+| **macOS, Intel** | `Better-University-<version>-mac-x64.dmg` | Same place: **Chip** (or **Processor**) says "Intel" |
+| **Windows 10/11, x64** | `Better-University-<version>-win-x64.exe` | Not signed: Windows will warn you once |
+| **Linux, any distro** | `Better-University-<version>-linux-x86_64.AppImage` | Updates itself |
+| **Linux, Debian/Ubuntu** | `Better-University-<version>-linux-amd64.deb` | Updates by hand |
+| **macOS with Homebrew** | `brew install --cask nawaab-labs/tap/better-university` | Picks the right Mac build for you |
 
-The design is in
-[`docs/design/desktop-scraper.md`](https://github.com/Nawaab-Labs/better-university/blob/main/docs/design/desktop-scraper.md)
-in the `better-university` repository (DS-04 sign-in, DS-08 the app). Work is
-tracked there too, in the "Desktop apps" project (DESK ids), not in this
-repository. That repository is private to the team, so links to it (marked
-"team only" below) do not open for other readers; this README says what you need
-to run and check the app.
+You also need [Google Chrome](https://www.google.com/chrome/) installed: the app
+drives it to sign in to the portal.
+
+## Install
+
+<details>
+<summary><b>macOS</b></summary>
+
+1. Download the `.dmg` for your Mac (see the table).
+2. Open it and drag **Better University** onto **Applications**.
+3. Open **Better University** from Applications. The app is signed by Nawaab Labs
+   and notarized by Apple, so it opens normally.
+4. macOS asks to let the app use its key in your keychain. Choose **Always
+   Allow** so it does not ask again. If you click **Deny**, the app still works
+   for that session, but keeps your details only until you quit; **Save my
+   details** in Settings asks again.
+
+✅ It worked if you see a small icon in the menu bar and the Better University
+window opens.
+
+</details>
+
+<details>
+<summary><b>Windows</b></summary>
+
+1. Download the `-win-x64.exe` installer.
+2. Run it. The build is **not signed**, so Windows shows "Windows protected your
+   PC". Click **More info**, then **Run anyway**.
+3. Follow the short wizard (no administrator password needed).
+4. Open **Better University** from the Start menu.
+
+✅ It worked if the Better University window opens and an icon appears in the
+notification area (it may be behind the **^** arrow).
+
+</details>
+
+<details>
+<summary><b>Linux</b></summary>
+
+You need GNOME Keyring or KWallet running: the app keeps your details in the
+system keyring and refuses to store them without one.
+
+**AppImage**
+
+```bash
+chmod +x Better-University-*-linux-x86_64.AppImage
+./Better-University-*-linux-x86_64.AppImage
+```
+
+**.deb (Debian, Ubuntu)**
+
+```bash
+sudo apt install ./Better-University-*-linux-amd64.deb
+```
+
+Then start **Better University** from your applications menu.
+
+✅ It worked if the Better University window opens.
+
+</details>
+
+<details>
+<summary><b>Verify your download</b></summary>
+
+Each release has a `SHA256SUMS.txt`. Download it next to your file and compare:
+
+```bash
+# macOS
+shasum -a 256 Better-University-*-mac-arm64.dmg
+# Linux
+sha256sum Better-University-*-linux-x86_64.AppImage
+```
+
+```powershell
+# Windows (PowerShell)
+Get-FileHash -Algorithm SHA256 .\Better-University-*-win-x64.exe
+```
+
+✅ It worked if the hash printed matches the line for your file in `SHA256SUMS.txt`.
+
+</details>
+
+<details>
+<summary><b>Updates</b></summary>
+
+- **macOS and Linux AppImage:** the app checks when it starts and once a day. If
+  there is a newer version it tells you, and downloads and restarts only after
+  you agree.
+- **Linux `.deb` and Windows:** these do not update themselves. Download the new
+  file from the Releases page and install it over the old one.
+- **Homebrew:** `brew upgrade --greedy --cask nawaab-labs/tap/better-university`
+
+</details>
+
+<details>
+<summary><b>Troubleshooting</b></summary>
+
+- **"Chrome not found":** install Google Chrome. Microsoft Edge is not used.
+- **macOS asks for the keychain every time:** you chose Deny, or Allow instead
+  of Always Allow. Quit the app, reopen it and choose **Always Allow**.
+- **Linux says it cannot store your details:** start GNOME Keyring or KWallet.
+- **Windows warning won't show "Run anyway":** click **More info** first.
+- **Anything else:** [open an issue](https://github.com/Nawaab-Labs/university-social-apps/issues).
+
+</details>
+
+## For developers
+
+The desktop app sends only what you tick, after you sign in with your college
+Google account and click **Send**, to the Better University API: attendance and
+CIE marks, and exam history. The public, interactive API documentation is at
+<https://api.university.nawaablabs.com/api/docs>.
+
+The app reads the portal with
+[`msrit-scraper`](https://github.com/nawaab-code/MSRIT-scraper).
+
+| Folder | What |
+| --- | --- |
+| `desktop/` | Electron tray app |
+| `ios/`, `android/` | Mobile apps (later) |
+
+The design is in the private `better-university` repository, so links to it do
+not open for other readers; the sections below say what you need to run and
+check the app.
 
 ## Run the desktop app
 
