@@ -17,6 +17,7 @@ export const IPC = {
   chromeSmokeTest: 'chrome:smoke-test',
   saveCredentials: 'credentials:save',
   clearCredentials: 'credentials:clear',
+  saveToKeychain: 'keychain:save',
   startScrape: 'scrape:start',
   cancelScrape: 'scrape:cancel',
   useManualSecurityCode: 'scrape:security-code-manual',
@@ -144,14 +145,21 @@ export interface SendState {
   history: { count: number; lastAt: string | null }
 }
 
+export type KeychainState = 'ready' | 'refused' | 'unavailable'
+
 export interface AppState {
   appVersion: string
   platform: string
   chrome: ChromeStatus
   /** True while the Chrome we launched for the smoke test is still open. */
   chromeRunning: boolean
-  /** False when the OS keychain cannot protect secrets (for example, Linux with no keyring). */
+  /** False only when there is no keychain at all (for example, Linux with no keyring). Also true when the keychain was refused. */
   secureStorageAvailable: boolean
+  /**
+   * `ready`: details and records are kept encrypted. `refused`: the student denied keychain access, so they
+   * are kept in memory until the app quits. `unavailable`: nothing can be kept.
+   */
+  keychain: KeychainState
   credentials: { saved: false } | { saved: true; usn: string }
   /** When each data set was last stored on this computer (ISO time), or null. */
   stored: Record<DatasetName, string | null>
@@ -171,6 +179,7 @@ export type ActionError =
   | 'chrome_already_running'
   | 'chrome_launch_failed'
   | 'secure_storage_unavailable'
+  | 'keychain_refused'
   | 'no_credentials'
   | 'scrape_running'
   | 'not_running'
@@ -279,6 +288,8 @@ export interface DesktopApi {
   chromeSmokeTest(): Promise<ActionResult<SmokeTestInfo>>
   saveCredentials(input: CredentialsInput): Promise<ActionResult>
   clearCredentials(): Promise<ActionResult>
+  /** After a refusal: ask the keychain again and, if it agrees, keep this run's details and records on disk. */
+  saveToKeychain(): Promise<ActionResult>
   startScrape(request: ScrapeRequest): Promise<ActionResult>
   cancelScrape(): Promise<ActionResult>
   useManualSecurityCode(requestId: string): Promise<ActionResult>

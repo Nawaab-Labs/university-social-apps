@@ -109,6 +109,6 @@ export class CredentialVault {
   }
 
   clear(): Promise<void> {
-    return removeFile(this.filePath)
+    return removeFile(this.filePath, this.cipher)
   }
 }

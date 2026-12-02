@@ -73,7 +73,7 @@ export class SendHistoryStore {
   }
 
   clear(): Promise<void> {
-    return this.enqueue(() => removeFile(this.filePath))
+    return this.enqueue(() => removeFile(this.filePath, this.cipher))
   }
 
   private enqueue(task: () => Promise<void>): Promise<void> {

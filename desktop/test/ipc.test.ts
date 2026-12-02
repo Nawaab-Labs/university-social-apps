@@ -30,6 +30,7 @@ import { SessionStore } from '../src/main/desktop/sessionStore'
 import { buildState, createHandlers, registerIpc, sendStateToWindow, type IpcDeps } from '../src/main/ipc'
 import { ResultStore } from '../src/main/resultStore'
 import { ScrapeController } from '../src/main/scrapeController'
+import { createSafeStorageCipher, type Cipher, type SafeStorageLike } from '../src/main/secureStorage'
 import { SettingsStore } from '../src/main/settings'
 import { RENDERER_URL } from '../src/main/window'
 import { aesCipher, useTempDir } from './helpers'
@@ -43,8 +44,8 @@ const CHROME_PATH = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrom
 describe('IPC handlers', () => {
   const tmp = useTempDir()
 
-  function build(options: { cipherAvailable?: boolean; visible?: boolean; google?: typeof CLIENT; world?: ReturnType<typeof fakeWorld> } = {}) {
-    const cipher = aesCipher(undefined, options.cipherAvailable ?? true)
+  function build(options: { cipher?: Cipher; cipherAvailable?: boolean; visible?: boolean; google?: typeof CLIENT; world?: ReturnType<typeof fakeWorld> } = {}) {
+    const cipher = options.cipher ?? aesCipher(undefined, options.cipherAvailable ?? true)
     const vault = new CredentialVault(cipher, join(tmp.path(), 'credentials.bin'))
     const store = new ResultStore({ cipher, filePath: join(tmp.path(), 'results.bin') })
     const settings = new SettingsStore(join(tmp.path(), 'settings.json'))
@@ -204,6 +205,68 @@ describe('IPC handlers', () => {
       expect(await t.call(IPC.clearCredentials)).toEqual({ ok: true })
       expect(await t.vault.load()).toBeNull()
       await expect(stat(join(tmp.path(), 'credentials.bin'))).rejects.toMatchObject({ code: 'ENOENT' })
+    })
+  })
+
+  describe('a refused keychain (DESK-20)', () => {
+    /** A keychain that gives its key only while `state.give` is true. */
+    function flippable(state: { give: boolean }): SafeStorageLike {
+      const marker = Buffer.from('K:')
+      return {
+        isAsyncEncryptionAvailable: async () => true,
+        encryptStringAsync: async (plain) => {
+          if (!state.give) throw new Error('Error while encrypting')
+          return Buffer.concat([marker, Buffer.from(plain)])
+        },
+        decryptStringAsync: async (data) => {
+          if (!state.give) throw new Error('temporarily unavailable')
+          return { result: data.subarray(marker.length).toString(), shouldReEncrypt: false }
+        },
+      }
+    }
+
+    it('reports the keychain as ready, refused or unavailable, and leaves "no keychain" to the last', async () => {
+      expect((await buildState(build().deps)).keychain).toBe('ready')
+      const refused = await buildState(build({ cipher: createSafeStorageCipher(flippable({ give: false }), 'darwin') }).deps)
+      expect(refused).toMatchObject({ keychain: 'refused', secureStorageAvailable: true })
+      expect(await buildState(build({ cipherAvailable: false }).deps)).toMatchObject({ keychain: 'unavailable', secureStorageAvailable: false })
+    })
+
+    it('lets the student save details, fetch and see results, with nothing written to disk', async () => {
+      const t = build({ cipher: createSafeStorageCipher(flippable({ give: false }), 'darwin') })
+      expect(await t.call(IPC.saveCredentials, CREDS)).toEqual({ ok: true })
+      expect(await buildState(t.deps)).toMatchObject({ credentials: { saved: true, usn: '1XX00YY000' } })
+      expect(await t.call(IPC.startScrape, { feeProfile: false })).toEqual({ ok: true })
+      t.finish({ academics: sampleAcademics() })
+      await t.controller.whenIdle()
+      expect((await buildState(t.deps)).stored.academics).not.toBeNull()
+      expect((await t.call(IPC.getResults)) as { academics: unknown }).toMatchObject({ academics: { value: sampleAcademics() } })
+      await expect(stat(join(tmp.path(), 'credentials.bin'))).rejects.toMatchObject({ code: 'ENOENT' })
+      await expect(stat(join(tmp.path(), 'results.bin'))).rejects.toMatchObject({ code: 'ENOENT' })
+    })
+
+    it('"Save my details" fails while refused and succeeds once the keychain agrees', async () => {
+      const state = { give: false }
+      const t = build({ cipher: createSafeStorageCipher(flippable(state), 'darwin') })
+      await t.call(IPC.saveCredentials, CREDS)
+      expect(await t.call(IPC.saveToKeychain)).toMatchObject({ ok: false, error: 'keychain_refused' })
+      await expect(stat(join(tmp.path(), 'credentials.bin'))).rejects.toMatchObject({ code: 'ENOENT' })
+
+      state.give = true
+      expect(await t.call(IPC.saveToKeychain)).toEqual({ ok: true })
+      expect((await stat(join(tmp.path(), 'credentials.bin'))).isFile()).toBe(true)
+      expect(await t.vault.load()).toEqual({ ...CREDS, secondFactor: { type: 'father_mobile', value: '58392716' } })
+      expect(t.broadcast).toHaveBeenCalled()
+    })
+
+    it('does not save during a fetch, and says there is no keychain when there is none', async () => {
+      const running = build({ cipher: createSafeStorageCipher(flippable({ give: false }), 'darwin') })
+      await running.call(IPC.saveCredentials, CREDS)
+      await running.call(IPC.startScrape, { feeProfile: false })
+      expect(await running.call(IPC.saveToKeychain)).toMatchObject({ ok: false, error: 'scrape_running' })
+      running.controller.cancel()
+      await running.controller.whenIdle()
+      expect(await build({ cipherAvailable: false }).call(IPC.saveToKeychain)).toMatchObject({ ok: false, error: 'secure_storage_unavailable' })
     })
   })
 
