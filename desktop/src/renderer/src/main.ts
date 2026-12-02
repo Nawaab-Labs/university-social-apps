@@ -49,6 +49,8 @@ let lastSend: SendOutcome | null = null
 let sendNotice: { text: string; bad: boolean } | null = null
 let sendHistory: SendHistoryEntry[] = []
 let historyKey = ''
+// The version whose "new version" card the student closed with "Not now". It comes back for a newer one, and from Settings.
+let dismissedUpdate = ''
 // Drafts survive progress broadcasts, but a code belongs to exactly one challenge.
 let codeRequestId: string | null = null
 let codeSubmitting: string | null = null
@@ -459,6 +461,136 @@ function resultsCard(state: AppState): HTMLElement {
   return card
 }
 
+// ---- updates ------------------------------------------------------------------------
+
+/** Restarting would cut off a fetch, a send, a sign-in or the test Chrome. */
+function restartBlocked(state: AppState): boolean {
+  return state.scrape.phase === 'running' || state.account.busy !== null || state.chromeRunning
+}
+
+async function restartToUpdate(): Promise<void> {
+  const result = await api.installUpdate()
+  if (!result.ok) say(result.message, true)
+}
+
+/** A new version, shown only while there is something to decide. Nothing is downloaded or installed until the student clicks. */
+function updateCard(state: AppState): HTMLElement | null {
+  const update = state.update
+  const notNow = (): HTMLElement =>
+    h(
+      'button',
+      {
+        onclick: () => {
+          if (update.phase === 'available' || update.phase === 'ready') dismissedUpdate = update.version
+          if (lastState) render(lastState)
+        },
+      },
+      update.phase === 'ready' ? 'Later' : 'Not now',
+    )
+  if (update.phase === 'available' && (dismissedUpdate !== update.version || update.error)) {
+    return h(
+      'section',
+      { class: 'card' },
+      h('h2', {}, `A new version is out: ${update.version}`),
+      h('p', { class: 'muted' }, `You have ${state.appVersion}.`),
+      update.notes
+        ? h('div', {}, h('h2', { class: 'spaced' }, 'What is new'), h('p', { class: 'notes' }, update.notes))
+        : h('p', { class: 'muted' }, 'No notes were written for this version.'),
+      update.manual
+        ? h(
+            'p',
+            { class: 'muted' },
+            'This copy was installed from a .deb file, so it cannot update itself. Open the download page, get the new .deb file and install it the same way.',
+          )
+        : h('p', { class: 'muted' }, 'Nothing is downloaded until you click. When the download is done, the app asks again before it restarts.'),
+      update.error ? h('p', { class: 'message bad' }, update.error) : null,
+      h(
+        'div',
+        { class: 'row' },
+        update.manual
+          ? h('button', { class: 'primary', onclick: () => void api.openUpdatePage().then((result) => (result.ok ? undefined : say(result.message, true))) }, 'Open the download page')
+          : h('button', { class: 'primary', onclick: () => void api.downloadUpdate().then((result) => (result.ok ? undefined : say(result.message, true))) }, 'Download the update'),
+        notNow(),
+      ),
+    )
+  }
+  if (update.phase === 'downloading') {
+    return h('section', { class: 'card' }, h('h2', {}, `Downloading version ${update.version}`), h('p', { class: 'muted' }, `${update.percent}% done. You can keep using the app.`))
+  }
+  if (update.phase === 'ready' && dismissedUpdate !== update.version) {
+    const blocked = restartBlocked(state)
+    return h(
+      'section',
+      { class: 'card' },
+      h('h2', {}, `Version ${update.version} is ready`),
+      h('p', { class: 'muted' }, 'The app closes for a moment and opens again as the new version. Your saved details and records stay on this computer.'),
+      h(
+        'div',
+        { class: 'row' },
+        h('button', { class: 'primary', disabled: blocked, onclick: () => void restartToUpdate() }, 'Restart and update'),
+        notNow(),
+        blocked ? h('span', { class: 'muted' }, 'Finish what the app is doing first (a fetch, a send, a sign-in or the test Chrome).') : null,
+      ),
+    )
+  }
+  return null
+}
+
+/** The Settings line: what version this is, and a way to look again. */
+function updateSettingsRow(state: AppState): HTMLElement {
+  const update = state.update
+  if (update.phase === 'off') return h('p', { class: 'muted' }, `Better University ${state.appVersion}. Updates are not available in this copy of the app.`)
+  const checking = update.phase === 'checking'
+  const status =
+    update.phase === 'checking'
+      ? 'Checking for updates…'
+      : update.phase === 'available'
+        ? `Version ${update.version} is available.`
+        : update.phase === 'downloading'
+          ? `Downloading version ${update.version}… ${update.percent}%`
+          : update.phase === 'ready'
+            ? `Version ${update.version} is downloaded and waits for a restart.`
+            : update.pausedUntil && Date.parse(update.pausedUntil) > Date.now()
+              ? `GitHub asked the app to slow down, so update checks wait until ${new Date(update.pausedUntil).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.`
+              : update.checkFailed
+                ? `Could not check for updates just now.${update.checkedAt ? ` Last checked ${time(update.checkedAt)}.` : ''}`
+                : update.checkedAt
+                  ? `Up to date. Checked ${time(update.checkedAt)}.`
+                  : 'Not checked yet.'
+  return h(
+    'div',
+    { class: 'row spaced' },
+    h('span', {}, `Better University ${state.appVersion}. ${status}`),
+    update.phase === 'available'
+      ? h(
+          'button',
+          {
+            onclick: () => {
+              dismissedUpdate = ''
+              if (lastState) render(lastState)
+            },
+          },
+          'See what is new',
+        )
+      : update.phase === 'ready'
+        ? h('button', { disabled: restartBlocked(state), onclick: () => void restartToUpdate() }, 'Restart and update')
+        : update.phase === 'downloading'
+          ? null
+          : h(
+              'button',
+              {
+                disabled: checking,
+                onclick: async () => {
+                  const result = await api.checkForUpdate()
+                  if (!result.ok) say(result.message, true)
+                  else if (result.note) say(result.note)
+                },
+              },
+              'Check for updates',
+            ),
+  )
+}
+
 // ---- sign-in, sending, history -------------------------------------------------------
 
 function accountCard(state: AppState): HTMLElement {
@@ -762,6 +894,7 @@ function settingsCard(state: AppState): HTMLElement {
       ),
     ),
     h('p', {}, h('span', { class: state.chrome.found ? 'pill ok' : 'pill bad' }, state.chrome.found ? 'Chrome found' : 'No Chrome'), state.chrome.found ? ` ${state.chrome.path}` : ''),
+    updateSettingsRow(state),
     state.credentials.saved || state.account.user || state.send.history.count > 0
       ? h(
           'div',
@@ -810,6 +943,7 @@ function homeScreen(state: AppState): HTMLElement {
     h('h1', {}, 'Better University'),
     h('p', { class: 'muted' }, `Desktop app ${state.appVersion}. It lives in your menu bar or tray; closing this window keeps it running.`),
     h('p', { class: notice?.bad ? 'message bad' : 'message' }, notice?.text ?? ''),
+    updateCard(state),
     state.credentials.saved ? fetchCard(state) : setupCard(state),
     resultsCard(state),
     accountCard(state),
