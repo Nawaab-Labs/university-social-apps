@@ -26,6 +26,12 @@ files:
   - package.json
 # One naming scheme for every file, so SHA256SUMS.txt and the release notes
 # can refer to them without guessing.
+beforePack: ./scripts/ocr-runtime.mjs
+extraResources:
+  - from: build/ocr/${arch}/msrit-ocr
+    to: ocr
+    filter:
+      - "**/*"
 artifactName: Better-University-${version}-${os}-${arch}.${ext}
 publish:
   provider: github
@@ -36,6 +42,9 @@ publish:
   channel: latest
   releaseType: prerelease
 mac:
+  # The interpreter and every native OCR wheel are also validated for Ventura.
+  minimumSystemVersion: '13.0'
+  sign: ./scripts/ocr-runtime.mjs
   category: public.app-category.education
   # No `identity`: electron-builder takes the one in the CSC_LINK certificate.
   hardenedRuntime: true

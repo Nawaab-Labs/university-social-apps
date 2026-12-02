@@ -10,8 +10,16 @@ permissions:
 
 jobs:
   build-macos:
-    runs-on: macos-latest
-    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -23,12 +31,44 @@ jobs:
       - run: npm ci
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+          architecture: ${{ matrix.arch }}
+      - name: Freeze and smoke-test the installed scraper OCR runtime
+        env:
+          OCR_ARCH: ${{ matrix.arch }}
+        run: |
+          scraper="$PWD/node_modules/msrit-scraper"
+          if [ "$(uname -s)" = "Darwin" ]; then
+            # Recent runners prefer macOS 14 optimized wheels. Resolve against
+            # Ventura explicitly, then install only those compatible wheels.
+            target_arch="$OCR_ARCH"
+            if [ "$target_arch" = "x64" ]; then target_arch="x86_64"; fi
+            wheelhouse="$RUNNER_TEMP/ocr-wheels-$OCR_ARCH"
+            python -m pip download --only-binary=:all: --platform "macosx_13_0_$target_arch" --python-version 3.12 --implementation cp --abi cp312 --dest "$wheelhouse" -r "$scraper/requirements-ocr-build.txt"
+            python -m pip install --no-index --find-links "$wheelhouse" --force-reinstall -r "$scraper/requirements-ocr-build.txt"
+          else
+            python -m pip install --only-binary=:all: -r "$scraper/requirements-ocr-build.txt"
+          fi
+          python "$scraper/scripts/build_ocr_runtime.py" --out-dir "$PWD/desktop/build/ocr/$OCR_ARCH" --arch "$OCR_ARCH"
+          python "$scraper/scripts/smoke_ocr_runtime.py" "$PWD/desktop/build/ocr/$OCR_ARCH/msrit-ocr" --check-parent-exit
       # Ad-hoc signed check of the build. Release signing and notarization are in desktop-release.yml.
       - name: Build the app
-        run: npm run package:dir -w desktop
+        run: npm run package:dir -w desktop -- --${{ matrix.arch }}
+      - name: Verify and smoke-test the packaged native runtime
+        run: |
+          shopt -s nullglob
+          apps=(desktop/dist/mac/*.app desktop/dist/mac-arm64/*.app)
+          [ "${#apps[@]}" -eq 1 ]
+          for app in "${apps[@]}"; do
+            codesign --verify --deep --strict "$app"
+            node desktop/scripts/check-ocr-signatures.mjs "$app" adhoc
+            python node_modules/msrit-scraper/scripts/smoke_ocr_runtime.py "$app/Contents/Resources/ocr" --check-parent-exit
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: better-university-macos-unsigned
+          name: better-university-macos-unsigned-${{ matrix.arch }}
           path: desktop/dist/mac*/Better University.app
           retention-days: 7
           if-no-files-found: error

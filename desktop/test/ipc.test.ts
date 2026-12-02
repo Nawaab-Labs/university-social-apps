@@ -116,6 +116,7 @@ describe('IPC handlers', () => {
       store,
       settings,
       diagnosticsDir,
+      localOcr: { state: { status: 'pending', endpoint: DEFAULT_OCR_ENDPOINT, message: 'Choose whether to enable on-device OCR.' }, setConsent: vi.fn(async () => undefined) },
       scrape: controller,
       update: new UpdateController({ mode: 'off', currentVersion: '0.0.0-test', updater: fakeUpdater().updater, fetch: world.fetch, busy: () => false, onChange: broadcast }),
       chrome: { running: false, smokeTest } as unknown as IpcDeps['chrome'],
@@ -332,6 +333,8 @@ describe('IPC handlers', () => {
 
     it('requires the current request ID to switch to manual entry and submit a code', async () => {
       const t = build()
+      // This scenario needs an in-flight recognizer rather than the default consent fallback.
+      await t.call(IPC.setOcrSettings, { mode: 'automatic', provider: 'external', endpoint: 'https://ocr.example.test/v1/ocr' })
       await t.call(IPC.saveCredentials, CREDS)
       await t.call(IPC.startScrape, { feeProfile: false })
       const answer = t.scrapeOptions.onSecurityCode({ image: 'iVBORw0KGgo=', mime: 'image/png', attempt: 1, maxAttempts: 3 })
@@ -424,9 +427,24 @@ describe('IPC handlers', () => {
       expect((await buildState(t.deps)).settings.diagnostics).toBe(true)
     })
 
+    it('separates explicit local permission from provider preferences, even without Chrome', async () => {
+      chrome.find.mockResolvedValue(null)
+      const t = build()
+      expect(await t.call(IPC.setLocalOcrConsent, 'true')).toMatchObject({ ok: false, error: 'invalid_input' })
+      await t.call(IPC.setOcrSettings, { mode: 'manual', provider: 'external', endpoint: DEFAULT_OCR_ENDPOINT, localConsent: 'allowed' })
+      expect((await t.settings.get()).ocr.localConsent).toBe('pending')
+      expect(t.deps.localOcr.setConsent).not.toHaveBeenCalled()
+      expect(await t.call(IPC.setLocalOcrConsent, true)).toEqual({ ok: true })
+      expect((await t.settings.get()).ocr.localConsent).toBe('allowed')
+      expect(t.deps.localOcr.setConsent).toHaveBeenCalledWith('allowed')
+      await t.call(IPC.setLocalOcrConsent, false)
+      expect((await t.settings.get()).ocr.localConsent).toBe('denied')
+      expect(t.deps.localOcr.setConsent).toHaveBeenCalledWith('denied')
+    })
+
     it('validates and persists the selected OCR mode and endpoint', async () => {
       const t = build()
-      const ocr = { mode: 'manual', endpoint: 'http://localhost:8765/v1/ocr' }
+      const ocr = { mode: 'manual', provider: 'external', localConsent: 'pending', endpoint: 'http://localhost:8765/v1/ocr' }
       expect(await t.call(IPC.setOcrSettings, { ...ocr, endpoint: ` ${ocr.endpoint} ` })).toEqual({ ok: true })
       expect(t.broadcast).toHaveBeenCalledOnce()
       expect((await buildState(t.deps)).settings.ocr).toEqual(ocr)
@@ -449,7 +467,7 @@ describe('IPC handlers', () => {
         'https://ocr.example.test\\v1/ocr',
         'https://ocr.example.test/v1\n/ocr',
       ]) {
-        const result = await t.call(IPC.setOcrSettings, { mode: 'automatic', endpoint })
+        const result = await t.call(IPC.setOcrSettings, { mode: 'automatic', provider: 'external', endpoint })
         expect(result).toMatchObject({ ok: false, error: 'invalid_input' })
         expect(JSON.stringify(result)).not.toContain(endpoint)
       }

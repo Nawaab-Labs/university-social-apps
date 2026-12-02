@@ -58,6 +58,7 @@ let codeSubmitting: string | null = null
 let manualSwitching: string | null = null
 let ocrDraft: OcrSettings | null = null
 let ocrSaving = false
+let consentSaving = false
 let ocrNotice: { text: string; bad: boolean } | null = null
 
 function say(text: string, bad = false): void {
@@ -217,7 +218,7 @@ function codeBox(status: Extract<ScrapeStatus, { phase: 'running' }>): HTMLEleme
     )
   }
   const reasons = {
-    unavailable: 'Automatic recognition is unavailable. Type the code below to continue. Before your next fetch, check that the OCR service is running and its endpoint in Settings is correct, or choose Manual.',
+    unavailable: 'Automatic recognition is unavailable. Type the code below to continue. Check on-device OCR permission and status or your external endpoint in Settings, or choose Manual.',
     abstained: 'Automatic recognition could not read this picture confidently. Type the code below to continue.',
     rejected: `The portal rejected the previous code. Type the new code below to continue (try ${prompt.attempt} of ${prompt.maxAttempts}).`,
   }
@@ -319,7 +320,7 @@ function fetchCard(state: AppState): HTMLElement {
     h(
       'p',
       { class: 'muted' },
-      `Opens Chrome on this computer and reads your attendance, CIE marks and exam history from the college portal. ${state.settings.ocr.mode === 'automatic' ? 'The security-code image is sent to your configured OCR endpoint for automatic recognition; you can choose “Type it myself” during recognition.' : 'You will type the portal’s security code yourself.'} Stay at the computer. Records are sent to Better University only when you choose Send below.`,
+      `Opens Chrome on this computer and reads your attendance, CIE marks and exam history from the college portal. ${state.settings.ocr.mode === 'automatic' ? 'Only the security-code image is recognized by your selected OCR provider; you can choose “Type it myself” during recognition.' : 'You will type the portal’s security code yourself.'} Stay at the computer. Records are sent to Better University only when you choose Send below.`,
     ),
     h(
       'label',
@@ -819,6 +820,29 @@ function historyCard(): HTMLElement {
   return card
 }
 
+async function setLocalOcrConsent(allowed: boolean): Promise<void> {
+  if (consentSaving) return
+  consentSaving = true
+  if (lastState) render(lastState)
+  try {
+    const result = await api.setLocalOcrConsent(allowed)
+    if (!result.ok) ocrNotice = { text: result.message, bad: true }
+  } finally {
+    consentSaving = false
+    if (lastState) render(lastState)
+  }
+}
+
+function localOcrPermissionCard(): HTMLElement {
+  return h('section', { class: 'card' },
+    h('h2', {}, 'Enable on-device OCR?'),
+    h('p', {}, 'The app includes offline security-code recognition. Allow it to run on this computer while Better University is open, including in the tray. No model downloads or Python installation are needed.'),
+    h('p', { class: 'muted' }, `Other apps and local scrapers on this computer can also use ${DEFAULT_OCR_ENDPOINT}. Images are processed here and are not stored. Chrome is needed only to fetch portal records, not to run this service.`),
+    h('button', { class: 'primary', disabled: consentSaving, onclick: () => void setLocalOcrConsent(true) }, 'Enable on-device OCR'),
+    h('button', { disabled: consentSaving, onclick: () => void setLocalOcrConsent(false) }, 'Decline'),
+  )
+}
+
 function ocrSettings(state: AppState): HTMLElement {
   const settings = ocrDraft ?? state.settings.ocr
   const disabled = state.scrape.phase === 'running' || ocrSaving
@@ -831,7 +855,19 @@ function ocrSettings(state: AppState): HTMLElement {
     ocrDraft = { ...(ocrDraft ?? settings), mode: mode.value as OcrSettings['mode'] }
     ocrNotice = null
   })
-  const endpoint = h('input', { name: 'ocr-endpoint', type: 'text', inputmode: 'url', autocomplete: 'off', spellcheck: 'false', value: settings.endpoint, disabled, 'aria-describedby': 'ocr-endpoint-help ocr-settings-feedback' })
+  const provider = h('select', { name: 'ocr-provider', disabled })
+  provider.append(
+    h('option', { value: 'bundled', selected: settings.provider === 'bundled' }, 'On-device — bundled, offline'),
+    h('option', { value: 'external', selected: settings.provider === 'external' }, 'External OCR endpoint'),
+  )
+  provider.addEventListener('change', () => {
+    ocrDraft = { ...(ocrDraft ?? settings), provider: provider.value as OcrSettings['provider'] }
+    ocrNotice = null
+    if (lastState) render(lastState)
+  })
+  const permission = h('input', { type: 'checkbox', name: 'local-ocr-permission', checked: state.settings.ocr.localConsent === 'allowed', disabled: consentSaving })
+  permission.addEventListener('change', () => void setLocalOcrConsent(permission.checked))
+  const endpoint = h('input', { name: 'ocr-endpoint', type: 'text', inputmode: 'url', autocomplete: 'off', spellcheck: 'false', value: settings.endpoint, disabled: disabled || settings.provider !== 'external', 'aria-describedby': 'ocr-endpoint-help ocr-settings-feedback' })
   endpoint.addEventListener('input', () => {
     ocrDraft = { ...(ocrDraft ?? settings), endpoint: endpoint.value }
     ocrNotice = null
@@ -867,10 +903,14 @@ function ocrSettings(state: AppState): HTMLElement {
       },
     },
     h('h2', {}, 'Portal security code'),
-    h('p', { class: 'muted' }, 'Automatic is the default. It sends only the security-code image to the configured OCR endpoint, never your portal details, cookies or records. Use an endpoint you trust. Manual makes no OCR request.'),
+    h('p', { class: 'muted' }, 'Automatic sends only the security-code image to your selected provider, never portal details, cookies or records. Manual asks you to type the code.'),
     h('label', {}, 'Security-code mode', mode),
-    h('label', {}, 'OCR endpoint URL', endpoint),
-    h('p', { id: 'ocr-endpoint-help', class: 'muted' }, `Default: ${DEFAULT_OCR_ENDPOINT}. Run the msrit-scraper OCR service separately for this local address, or enter a trusted HTTPS service. No OCR model is bundled with the app.`),
+    h('label', {}, 'Recognition provider', provider),
+    h('label', {}, 'External OCR endpoint URL', endpoint),
+    h('p', { id: 'ocr-endpoint-help', class: 'muted' }, `On-device OCR runs offline using the included runtime and models. External receives images at the URL you choose; use a service you trust. ${OCR_ENDPOINT_GUIDANCE}`),
+    h('label', { class: 'checkbox' }, permission, 'Allow on-device OCR while the tray app is running'),
+    h('p', { role: 'status', class: state.localOcr.status === 'error' ? 'message bad' : 'message' }, state.localOcr.message),
+    h('p', { class: 'muted' }, `Shared local address for other apps: ${state.localOcr.endpoint}. Permission also keeps this service available when this app uses Manual or External. Quit Better University to stop it.`),
     h('p', { id: 'ocr-settings-feedback', class: ocrNotice?.bad ? 'message bad' : 'message', role: 'status' }, ocrNotice?.text ?? (state.scrape.phase === 'running' ? 'Security-code settings can be changed after this fetch finishes.' : 'Settings apply to your next fetch.')),
     h('button', { disabled, type: 'submit' }, ocrSaving ? 'Saving…' : 'Save security-code settings'),
   )
@@ -995,7 +1035,11 @@ function render(state: AppState): void {
   const focusName = active instanceof HTMLInputElement || active instanceof HTMLSelectElement ? active.name : ''
   const caret = active instanceof HTMLInputElement ? active.selectionStart : null
 
-  root.replaceChildren(state.chrome.found ? homeScreen(state) : chromeScreen(state))
+  root.replaceChildren(
+    ...(state.settings.ocr.localConsent === 'pending' ? [localOcrPermissionCard()] : []),
+    state.chrome.found ? homeScreen(state) : chromeScreen(state),
+    ...(!state.chrome.found ? [h('section', { class: 'card' }, ocrSettings(state))] : []),
+  )
 
   if (focusName) {
     const again = root.querySelector<HTMLInputElement | HTMLSelectElement>(`input[name="${focusName}"], select[name="${focusName}"]`)

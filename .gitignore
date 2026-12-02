@@ -7,3 +7,6 @@ dist/
 .env.*
 !.env.example
 coverage/
+
+# Generated native OCR interpreter, libraries and model weights
+desktop/build/ocr/

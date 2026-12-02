@@ -11,6 +11,7 @@ import { PushController } from './desktop/push'
 import { SessionStore } from './desktop/sessionStore'
 import { createBrowserOpener } from './google/browser'
 import { registerIpc, sendStateToWindow } from './ipc'
+import { LocalOcrService } from './localOcr'
 import { ResultStore } from './resultStore'
 import { ScrapeController } from './scrapeController'
 import { createOcrClient, scrape } from './scraper'
@@ -21,7 +22,7 @@ import { createTray } from './tray'
 import { UpdateController } from './updateController'
 import { updateMode } from './updatePolicy'
 import { createMainWindow, lockDownSession } from './window'
-import { IPC } from '../shared/ipc'
+import { DEFAULT_OCR_ENDPOINT, IPC } from '../shared/ipc'
 
 // Fix the name before anything reads the user-data path from it.
 app.setName('Better University')
@@ -96,9 +97,15 @@ function main(): void {
       // The student must be looking at the app to start a fetch or a send.
       const isWindowVisible = (): boolean => Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized())
       const chrome = new ChromeSession(undefined, broadcast)
+      const localOcr = new LocalOcrService({ resourcesPath: process.resourcesPath, onChange: broadcast })
       const scrapeController = new ScrapeController({
         scrape,
         createOcrClient,
+        recognizeLocal: async (request) => {
+          await localOcr.ensureReady(request.signal)
+          if (request.signal?.aborted) throw new Error('Recognition cancelled')
+          return createOcrClient({ endpoint: DEFAULT_OCR_ENDPOINT })(request)
+        },
         vault,
         store,
         settings,
@@ -154,28 +161,36 @@ function main(): void {
           notification.show()
         },
       })
-      const deps = { appVersion: app.getVersion(), cipher, vault, store, chrome, scrape: scrapeController, settings, diagnosticsDir, account, push, history, update }
+      const deps = { appVersion: app.getVersion(), cipher, vault, store, chrome, scrape: scrapeController, settings, diagnosticsDir, account, push, history, update, localOcr }
       registerIpc(deps, broadcast, () => mainWindow)
 
+      let quitCleanup: Promise<unknown> | null = null
       app.on('before-quit', (event) => {
         quitting = true
         // No update check should start while the app waits for Chrome to close.
         update.stop()
         // An open sign-in stops listening on its local address.
         if (account.signingIn) account.cancelSignIn()
-        if ((chrome.running || scrapeController.running) && !chromeClosedForQuit) {
+        if (!chromeClosedForQuit) {
           event.preventDefault()
-          chromeClosedForQuit = true
-          // Stop a fetch (this closes its Chrome window), close the test Chrome, then quit.
-          if (scrapeController.running) scrapeController.cancel()
-          const timeout = new Promise<void>((resolve) => setTimeout(resolve, 5000))
-          void Promise.race([Promise.all([scrapeController.whenIdle(), chrome.close()]), timeout]).finally(() => app.quit())
+          if (!quitCleanup) {
+            // Stop our shared helper on every quit, including an approved updater restart.
+            if (scrapeController.running) scrapeController.cancel()
+            const timeout = new Promise<void>((resolve) => setTimeout(resolve, 5000))
+            quitCleanup = Promise.all([localOcr.stop(), Promise.race([Promise.all([scrapeController.whenIdle(), chrome.close()]), timeout])])
+            const finishQuit = (): void => {
+              chromeClosedForQuit = true
+              app.quit()
+            }
+            void quitCleanup.then(finishQuit, finishQuit)
+          }
         }
       })
 
       tray = createTray({ open: showWindow, quit: () => app.quit() })
       showWindow()
       update.start()
+      void settings.get().then(({ ocr }) => localOcr.setConsent(ocr.localConsent))
       app.on('activate', showWindow)
     })
     .catch((error: unknown) => {

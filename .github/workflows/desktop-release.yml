@@ -77,9 +77,16 @@ jobs:
     if: github.ref_type == 'tag'
     environment: desktop-release
     needs: check
-    # The expensive one: a single job builds both Mac architectures. Notarization
-    # waits on Apple, usually a few minutes and sometimes much longer.
-    runs-on: macos-latest
+    # Freeze Python and its CPU extensions on the architecture that will run them.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x64
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -89,10 +96,31 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
-      # electron-builder downloads the arm64 and x64 Electron builds itself.
       - run: npm ci
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+          architecture: ${{ matrix.arch }}
+      - name: Freeze and smoke-test the installed scraper OCR runtime
+        env:
+          OCR_ARCH: ${{ matrix.arch }}
+        run: |
+          scraper="$PWD/node_modules/msrit-scraper"
+          if [ "$(uname -s)" = "Darwin" ]; then
+            # Recent runners prefer macOS 14 optimized wheels. Resolve against
+            # Ventura explicitly, then install only those compatible wheels.
+            target_arch="$OCR_ARCH"
+            if [ "$target_arch" = "x64" ]; then target_arch="x86_64"; fi
+            wheelhouse="$RUNNER_TEMP/ocr-wheels-$OCR_ARCH"
+            python -m pip download --only-binary=:all: --platform "macosx_13_0_$target_arch" --python-version 3.12 --implementation cp --abi cp312 --dest "$wheelhouse" -r "$scraper/requirements-ocr-build.txt"
+            python -m pip install --no-index --find-links "$wheelhouse" --force-reinstall -r "$scraper/requirements-ocr-build.txt"
+          else
+            python -m pip install --only-binary=:all: -r "$scraper/requirements-ocr-build.txt"
+          fi
+          python "$scraper/scripts/build_ocr_runtime.py" --out-dir "$PWD/desktop/build/ocr/$OCR_ARCH" --arch "$OCR_ARCH"
+          python "$scraper/scripts/smoke_ocr_runtime.py" "$PWD/desktop/build/ocr/$OCR_ARCH/msrit-ocr" --check-parent-exit
       # Tag builds only (the check job already made sure the tag is on main). The
       # signing secrets exist only in the two steps below; a manual run falls to
       # the ad-hoc build, which has none.
@@ -112,7 +140,7 @@ jobs:
             echo "::error::Repository secrets not set:$missing. A tag build is signed and notarized, so it will not fall back to an unsigned app."
             exit 1
           fi
-      - name: Build, sign and notarize the app (arm64 and x64, dmg and zip)
+      - name: Build, sign and notarize the native app (dmg and zip)
         run: |
           # The App Store Connect key must be a file for notarization; it lives in the
           # runner's temp folder for this step only.
@@ -120,7 +148,7 @@ jobs:
           trap 'rm -f "$key"' EXIT
           (umask 077; printf '%s\n' "$APPLE_API_KEY_P8" > "$key")
           export APPLE_API_KEY="$key"
-          npm run package:mac -w desktop
+          npm run package:mac -w desktop -- --${{ matrix.arch }}
         env:
           CSC_LINK: ${{ secrets.MAC_CERT_P12 }}
           CSC_KEY_PASSWORD: ${{ secrets.MAC_CERT_PASSWORD }}
@@ -133,7 +161,10 @@ jobs:
           GOOGLE_DESKTOP_CLIENT_SECRET: ${{ secrets.GOOGLE_DESKTOP_CLIENT_SECRET }}
       - name: Check the signature and the notarization
         run: |
-          for app in desktop/dist/mac/*.app desktop/dist/mac-arm64/*.app; do
+          shopt -s nullglob
+          apps=(desktop/dist/mac/*.app desktop/dist/mac-arm64/*.app)
+          [ "${#apps[@]}" -eq 1 ]
+          for app in "${apps[@]}"; do
             echo "== $app"
             codesign --verify --deep --strict --verbose=2 "$app"
             details=$(codesign -dvv "$app" 2>&1)
@@ -142,17 +173,21 @@ jobs:
             grep -q 'flags=.*runtime' <<<"$details"
             codesign -d --entitlements - "$app" 2>&1 | grep -E 'com.apple.security' || true
             # The notarization ticket is stapled to the app, so it also opens offline.
+            node desktop/scripts/check-ocr-signatures.mjs "$app" developer-id
             xcrun stapler validate "$app"
             verdict=$(spctl --assess --type execute --verbose=4 "$app" 2>&1)
             echo "$verdict"
             grep -q 'source=Notarized Developer ID' <<<"$verdict"
+            python node_modules/msrit-scraper/scripts/smoke_ocr_runtime.py "$app/Contents/Resources/ocr" --check-parent-exit
             echo "$app is signed and notarized"
           done
       - name: Update files must name bare files
         run: node desktop/scripts/check-update-files.mjs desktop/dist/latest*.yml
+      - name: Keep architecture update metadata separate until publication
+        run: mv desktop/dist/latest-mac.yml desktop/dist/latest-mac-${{ matrix.arch }}.yml
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: desktop-macos
+          name: desktop-macos-${{ matrix.arch }}
           path: |
             desktop/dist/*.dmg
             desktop/dist/*.zip
@@ -165,9 +200,16 @@ jobs:
     # A manual run: ad-hoc signed, no environment, no signing secrets.
     if: github.ref_type != 'tag'
     needs: check
-    # The expensive one: a single job builds both Mac architectures. Notarization
-    # waits on Apple, usually a few minutes and sometimes much longer.
-    runs-on: macos-latest
+    # Freeze Python and its CPU extensions on the architecture that will run them.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x64
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -177,15 +219,36 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
-      # electron-builder downloads the arm64 and x64 Electron builds itself.
       - run: npm ci
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+          architecture: ${{ matrix.arch }}
+      - name: Freeze and smoke-test the installed scraper OCR runtime
+        env:
+          OCR_ARCH: ${{ matrix.arch }}
+        run: |
+          scraper="$PWD/node_modules/msrit-scraper"
+          if [ "$(uname -s)" = "Darwin" ]; then
+            # Recent runners prefer macOS 14 optimized wheels. Resolve against
+            # Ventura explicitly, then install only those compatible wheels.
+            target_arch="$OCR_ARCH"
+            if [ "$target_arch" = "x64" ]; then target_arch="x86_64"; fi
+            wheelhouse="$RUNNER_TEMP/ocr-wheels-$OCR_ARCH"
+            python -m pip download --only-binary=:all: --platform "macosx_13_0_$target_arch" --python-version 3.12 --implementation cp --abi cp312 --dest "$wheelhouse" -r "$scraper/requirements-ocr-build.txt"
+            python -m pip install --no-index --find-links "$wheelhouse" --force-reinstall -r "$scraper/requirements-ocr-build.txt"
+          else
+            python -m pip install --only-binary=:all: -r "$scraper/requirements-ocr-build.txt"
+          fi
+          python "$scraper/scripts/build_ocr_runtime.py" --out-dir "$PWD/desktop/build/ocr/$OCR_ARCH" --arch "$OCR_ARCH"
+          python "$scraper/scripts/smoke_ocr_runtime.py" "$PWD/desktop/build/ocr/$OCR_ARCH/msrit-ocr" --check-parent-exit
       # Tag builds only (the check job already made sure the tag is on main). The
       # signing secrets exist only in the two steps below; a manual run falls to
       # the ad-hoc build, which has none.
-      - name: Build the app, ad-hoc signed (arm64 and x64, dmg and zip)
-        run: npm run package:mac:adhoc -w desktop
+      - name: Build the native app, ad-hoc signed (dmg and zip)
+        run: npm run package:mac:adhoc -w desktop -- --${{ matrix.arch }}
         env:
           # No certificate may be picked up from the runner's keychain.
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
@@ -193,16 +256,23 @@ jobs:
           GOOGLE_DESKTOP_CLIENT_SECRET: ${{ secrets.GOOGLE_DESKTOP_CLIENT_SECRET }}
       - name: Check the ad-hoc signature
         run: |
-          for app in desktop/dist/mac/*.app desktop/dist/mac-arm64/*.app; do
+          shopt -s nullglob
+          apps=(desktop/dist/mac/*.app desktop/dist/mac-arm64/*.app)
+          [ "${#apps[@]}" -eq 1 ]
+          for app in "${apps[@]}"; do
             codesign --verify --deep --strict "$app"
             codesign -dv "$app" 2>&1 | grep -q 'Signature=adhoc'
+            node desktop/scripts/check-ocr-signatures.mjs "$app" adhoc
+            python node_modules/msrit-scraper/scripts/smoke_ocr_runtime.py "$app/Contents/Resources/ocr" --check-parent-exit
             echo "$app is ad-hoc signed"
           done
       - name: Update files must name bare files
         run: node desktop/scripts/check-update-files.mjs desktop/dist/latest*.yml
+      - name: Keep architecture update metadata separate until publication
+        run: mv desktop/dist/latest-mac.yml desktop/dist/latest-mac-${{ matrix.arch }}.yml
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: desktop-macos
+          name: desktop-macos-${{ matrix.arch }}
           path: |
             desktop/dist/*.dmg
             desktop/dist/*.zip
@@ -213,8 +283,9 @@ jobs:
 
   build-linux:
     needs: check
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # glibc 2.35 is the oldest supported frozen runtime baseline.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -226,6 +297,28 @@ jobs:
       - run: npm ci
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Freeze and smoke-test the installed scraper OCR runtime
+        env:
+          OCR_ARCH: x64
+        run: |
+          scraper="$PWD/node_modules/msrit-scraper"
+          if [ "$(uname -s)" = "Darwin" ]; then
+            # Recent runners prefer macOS 14 optimized wheels. Resolve against
+            # Ventura explicitly, then install only those compatible wheels.
+            target_arch="$OCR_ARCH"
+            if [ "$target_arch" = "x64" ]; then target_arch="x86_64"; fi
+            wheelhouse="$RUNNER_TEMP/ocr-wheels-$OCR_ARCH"
+            python -m pip download --only-binary=:all: --platform "macosx_13_0_$target_arch" --python-version 3.12 --implementation cp --abi cp312 --dest "$wheelhouse" -r "$scraper/requirements-ocr-build.txt"
+            python -m pip install --no-index --find-links "$wheelhouse" --force-reinstall -r "$scraper/requirements-ocr-build.txt"
+          else
+            python -m pip install --only-binary=:all: -r "$scraper/requirements-ocr-build.txt"
+          fi
+          python "$scraper/scripts/build_ocr_runtime.py" --out-dir "$PWD/desktop/build/ocr/$OCR_ARCH" --arch "$OCR_ARCH"
+          python "$scraper/scripts/smoke_ocr_runtime.py" "$PWD/desktop/build/ocr/$OCR_ARCH/msrit-ocr" --check-parent-exit
       - name: Build the app (AppImage and deb)
         run: npm run package:linux -w desktop
         # The Google "Desktop app" client for sign-in (DESK-09). Only this step sees them; the build
@@ -233,6 +326,8 @@ jobs:
         env:
           GOOGLE_DESKTOP_CLIENT_ID: ${{ secrets.GOOGLE_DESKTOP_CLIENT_ID }}
           GOOGLE_DESKTOP_CLIENT_SECRET: ${{ secrets.GOOGLE_DESKTOP_CLIENT_SECRET }}
+      - name: Smoke-test the packaged Linux runtime
+        run: python node_modules/msrit-scraper/scripts/smoke_ocr_runtime.py desktop/dist/linux-unpacked/resources/ocr --check-parent-exit
       - name: Update files must name bare files
         run: node desktop/scripts/check-update-files.mjs desktop/dist/latest*.yml
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -252,7 +347,7 @@ jobs:
     # say how to get past it). A GitHub-hosted Windows runner costs nothing in a public repository.
     needs: check
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -268,6 +363,19 @@ jobs:
       # file replacement, Chrome locations) actually executes.
       - name: Unit tests on Windows
         run: npm test
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Freeze and smoke-test the installed scraper Windows OCR runtime
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $scraper = Join-Path $PWD 'node_modules/msrit-scraper'
+          $runtime = Join-Path $PWD 'desktop/build/ocr/x64'
+          python -m pip install --only-binary=:all: -r "$scraper/requirements-ocr-build.txt"
+          python "$scraper/scripts/build_ocr_runtime.py" --out-dir $runtime --arch x64
+          python "$scraper/scripts/smoke_ocr_runtime.py" "$runtime/msrit-ocr" --check-parent-exit
       - name: Build the app (NSIS installer and zip, x64, unsigned)
         run: npm run package:win -w desktop
         env:
@@ -276,6 +384,11 @@ jobs:
           # The Google "Desktop app" client for sign-in (DESK-09), as in the other builds.
           GOOGLE_DESKTOP_CLIENT_ID: ${{ secrets.GOOGLE_DESKTOP_CLIENT_ID }}
           GOOGLE_DESKTOP_CLIENT_SECRET: ${{ secrets.GOOGLE_DESKTOP_CLIENT_SECRET }}
+      - name: Smoke-test the packaged Windows OCR runtime
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python node_modules/msrit-scraper/scripts/smoke_ocr_runtime.py desktop/dist/win-unpacked/resources/ocr --check-parent-exit
       - name: Both files exist, and neither is signed
         shell: pwsh
         run: |
@@ -298,6 +411,9 @@ jobs:
           $app = Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter 'Better University.exe' | Select-Object -First 1
           if (-not $app) { throw 'The installer did not put Better University.exe under %LOCALAPPDATA%\Programs.' }
           "Installed at $($app.FullName)"
+          # Exercise the helper copied by NSIS too, before the existing app launch check.
+          python node_modules/msrit-scraper/scripts/smoke_ocr_runtime.py "$($app.DirectoryName)/resources/ocr" --check-parent-exit
+          if ($LASTEXITCODE -ne 0) { throw 'The installed OCR runtime smoke test failed.' }
           $process = Start-Process -FilePath $app.FullName -PassThru
           Start-Sleep -Seconds 10
           if ($process.HasExited) { throw "The app exited within 10 seconds with code $($process.ExitCode)." }
@@ -329,15 +445,25 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       REF_NAME: ${{ github.ref_name }}
     steps:
-      # Only the release notes file: its text goes into the release, and the app shows it as "What is new".
+      # The notes and merge/check scripts are part of this exact release commit.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          sparse-checkout: desktop/RELEASE_NOTES.md
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: release
           merge-multiple: true
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci --ignore-scripts
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      - name: Merge and validate both Mac update architectures
+        run: |
+          node desktop/scripts/merge-mac-update-files.mjs release
+          node desktop/scripts/check-update-files.mjs release/latest*.yml
       - name: Checksums
         working-directory: release
         run: |
@@ -367,9 +493,9 @@ jobs:
 
           ## Portal security code
 
-          This build tries automatic OCR first, using msrit-scraper 0.3.0. Run the scraper project's [local OCR service](https://github.com/nawaab-code/MSRIT-scraper#local-ocr-service), or set a trusted OCR endpoint in Settings. The default endpoint runs on your own computer. The service receives only the security-code image.
+          This build includes the OCR interpreter, model and CPU dependencies from msrit-scraper 0.4.0. Choose on-device recognition in Settings and consent before it runs. Recognition works offline on your computer; no VM, Python installation or separate service setup is needed. The service receives only the security-code image.
 
-          Choose Manual in Settings or use **Type it myself** during recognition. If OCR is unavailable, uncertain, or the portal rejects its answer, the app offers manual entry. The OCR model runs in the separate service.
+          Choose Manual in Settings or use **Type it myself** during recognition. If OCR is unavailable, uncertain, or the portal rejects its answer, the app offers manual entry. You can also choose a trusted remote or local HTTP OCR endpoint in Settings; that option sends the security-code image to the endpoint you choose.
 
           ## macOS
 
@@ -379,7 +505,7 @@ jobs:
 
           Open the \`.dmg\`, drag **Better University** to Applications, and open it. macOS may say it was downloaded from the internet; choose **Open**. There is nothing to run in Terminal. The \`.zip\` has the same app if you prefer it. The app lives in the menu bar and needs Google Chrome installed.
 
-          **Keychain prompt:** the first time this app starts, macOS asks to let it use "Better University Safe Storage" in your keychain. Click **Always Allow** (the app keeps your portal details encrypted with that key). Builds signed the same way should not ask again; if a later one does, tell us. The window stays on "Starting…" until you answer.
+          **Keychain prompt:** the first time this app starts, macOS asks to let it use "Better University Safe Storage" in your keychain. Click **Always Allow** (the app keeps your portal details encrypted with that key). Builds signed the same way should not ask again; if a later one does, tell us. If you choose **Deny**, the app keeps your details only until you quit; use **Save my details** in Settings to try the keychain again.
 
           ## Linux (x64)
 

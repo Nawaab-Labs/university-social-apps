@@ -26,6 +26,7 @@ export const IPC = {
   deleteLocalData: 'results:delete',
   setDiagnostics: 'settings:set-diagnostics',
   setOcrSettings: 'settings:set-ocr',
+  setLocalOcrConsent: 'settings:set-local-ocr-consent',
   signIn: 'account:sign-in',
   cancelSignIn: 'account:cancel-sign-in',
   signOut: 'account:sign-out',
@@ -59,9 +60,24 @@ export interface StepProgress {
 
 export type OcrMode = 'automatic' | 'manual'
 
+export type LocalOcrConsent = 'pending' | 'allowed' | 'denied'
+
 export interface OcrSettings {
   mode: OcrMode
+  provider: 'bundled' | 'external'
+  localConsent: LocalOcrConsent
+  /** External provider URL; bundled recognition always uses DEFAULT_OCR_ENDPOINT. */
   endpoint: string
+}
+
+/** Consent is changed only through the separate explicit permission action. */
+export type OcrSettingsInput = Pick<OcrSettings, 'mode' | 'provider' | 'endpoint'>
+
+export interface LocalOcrState {
+  status: 'pending' | 'disabled' | 'starting' | 'ready' | 'error' | 'stopped'
+  endpoint: string
+  /** Fixed, safe text; helper output and paths never reach the renderer. */
+  message: string
 }
 
 export const DEFAULT_OCR_ENDPOINT = 'http://127.0.0.1:8765/v1/ocr'
@@ -197,6 +213,7 @@ export interface AppState {
   stored: Record<DatasetName, string | null>
   scrape: ScrapeStatus
   settings: AppSettings
+  localOcr: LocalOcrState
   account: AccountState
   send: SendState
   update: UpdateState
@@ -333,7 +350,8 @@ export interface DesktopApi {
   getResults(): Promise<StoredResults>
   deleteLocalData(): Promise<ActionResult>
   setDiagnostics(on: boolean): Promise<ActionResult>
-  setOcrSettings(options: OcrSettings): Promise<ActionResult>
+  setOcrSettings(options: OcrSettingsInput): Promise<ActionResult>
+  setLocalOcrConsent(allowed: boolean): Promise<ActionResult>
   signIn(): Promise<ActionResult>
   cancelSignIn(): Promise<ActionResult>
   signOut(): Promise<ActionResult<{ serverNotified: boolean }>>

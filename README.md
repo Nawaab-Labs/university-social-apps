@@ -53,14 +53,16 @@ Fetch the binary once with `node node_modules/electron/install.js`.
    and signs in to the college portal. You must be at the computer: the app
    never signs in in the background, and it will not start unless its window is
    showing.
-3. When the portal shows its security code, **Automatic** mode (the default)
-   sends only the security-code image to your configured OCR endpoint. The app
+3. Allow **on-device OCR** when asked to enable the included offline service.
+   When the portal shows its security code, **Automatic** mode (the default)
+   recognizes only the security-code image using your selected provider. The app
    shows recognition progress and **Type it myself**, which switches the
    current picture to manual entry. If the service is unavailable, cannot read
    the picture confidently, or the portal rejects a code, the app shows an
    explanation and a picture with a text box. Type the code and press Enter or
    **Send code**. Choose **Manual** in Settings to always type it yourself,
-   without contacting an OCR service. A wrong code is asked for again (up to
+   without sending a recognition request. The shared local service stays available
+   to other apps while its permission remains enabled. A wrong code is asked for again (up to
    three attempts); no answer in three minutes ends the fetch.
 4. It reads attendance and CIE marks per course and the exam history (SGPA and
    CGPA per semester), and optionally the fee profile if you tick it. The
@@ -68,10 +70,11 @@ Fetch the binary once with `node node_modules/electron/install.js`.
    they were fetched. **Delete local data** removes them.
 
 Fetching contacts the college portal using your saved portal details.
-Automatic recognition also sends security-code images to your chosen OCR
-endpoint; portal credentials, cookies and academic records are never included
-in an OCR request. The default endpoint is local to your computer. A remote
-endpoint receives these images, so use only a service you trust. Academic
+Automatic recognition processes security-code images with your selected OCR
+provider; portal credentials, cookies and academic records are never included
+in an OCR request. The default provider runs entirely on your computer using
+the bundled runtime and models. An external provider receives these images,
+so use only a service you trust. Academic
 records are sent to Better University only after you sign in and click
 **Send** (next section).
 
@@ -83,26 +86,37 @@ contact the college portal.
 
 ### Security-code settings and the OCR service
 
-In **Settings → Portal security code**, choose **Automatic** or **Manual** and
-save the OCR endpoint URL. Settings are locked during a fetch and apply to the
-next fetch. Unsaved edits survive progress updates, but do not change a fetch.
-The endpoint must use HTTPS, or HTTP on `localhost`, `127.0.0.1` or `[::1]`;
-embedded credentials, query strings and fragments are refused.
+Packaged desktop builds include the OCR runtime, Python dependencies and model
+weights. No Python installation, model download or separate service setup is
+needed on the student's computer. Recognition works offline; fetching records
+still needs access to the college portal. Development runs need a locally staged
+helper under Electron's resources directory, or can use **Manual** or **External**.
 
-The default is `http://127.0.0.1:8765/v1/ocr`. The desktop app does not start or
-bundle an OCR server or its models. To use this local endpoint, install and run
-the separate service supplied by
-[`msrit-scraper`](https://github.com/nawaab-code/MSRIT-scraper#local-ocr-service),
-following its local service setup instructions. Python dependencies and model
-weights are installed on the service's computer, outside the app. An existing
-compatible HTTPS endpoint can also be configured. The app accepts a URL only
-and cannot configure authentication headers. The upstream service has no
-application authentication and must stay on loopback unless protected as
-its deployment guide describes. An authenticated remote service needs an
-external integration that supplies its headers; entering its URL alone is
-insufficient. Never put tokens or other secrets in the endpoint URL. If you
-have no service, choose **Manual**; an unavailable service also falls back to
-manual entry.
+The first-launch permission card offers **Enable on-device OCR** and **Decline**,
+even when Chrome is missing. Nothing starts until you allow it. The permission
+can be changed in **Settings → Portal security code**. Permission starts a shared
+loopback service at `http://127.0.0.1:8765/v1/ocr` while the app lives in the tray,
+including when this app uses **Manual** or **External**. Other local scrapers can
+use the same endpoint. It accepts code images only, does not store them, and
+never binds a public network address. Closing the window keeps it running;
+**Quit** stops the helper. Revoking permission also stops it.
+
+Choose **On-device — bundled, offline** or **External OCR endpoint**, plus
+**Automatic** or **Manual**. An external endpoint must use HTTPS, or HTTP on
+`localhost`, `127.0.0.1` or `[::1]`; credentials, query strings and fragments
+are refused. The app accepts a URL only and cannot configure authentication
+headers. Never put tokens or other secrets in it. Mode, provider and endpoint
+changes apply to your next fetch and cannot grant local service permission.
+Existing Manual preferences remain Manual; older custom endpoints migrate to
+External without granting permission.
+
+Settings shows local service startup, readiness and failures. Startup is bounded
+to 30 seconds. A service already using port 8765 is left running and is never
+adopted or killed; stop it yourself or choose External. If startup fails, use
+Manual or External, or disable and enable on-device OCR to retry. Unexpected
+helper exits are shown and restarted at most twice per app session/permission
+cycle. The app checks the helper's service protocol and unique instance identity
+before sending an image to its managed endpoint.
 
 **Type it myself** takes over only the current challenge. A late OCR answer
 cannot replace your manual answer, and an answer to an older picture cannot
@@ -162,7 +176,7 @@ The app reads the portal with
 [`msrit-scraper`](https://github.com/nawaab-code/MSRIT-scraper) (PolyForm Strict
 1.0.0). The app installs the published
 [`msrit-scraper` npm package](https://www.npmjs.com/package/msrit-scraper),
-pinned to exactly `0.3.0` in `desktop/package.json`, with its resolved package
+pinned to exactly `0.4.0` in `desktop/package.json`, with its resolved package
 recorded in `package-lock.json`. To upgrade, install the new published version
 with `npm install --save-exact msrit-scraper@VERSION -w desktop`, update
 `LIBRARY_VERSION` in `desktop/src/main/scraper/version.ts`, and commit both
@@ -478,7 +492,7 @@ source-available licence. In plain words:
 Please read [LICENSE](LICENSE) for the exact terms; it is the legal text, and
 this summary is not.
 
-The installed `msrit-scraper` 0.3.0 package is under the same PolyForm Strict
+The installed `msrit-scraper` 0.4.0 package is under the same PolyForm Strict
 licence; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ### Name and logo

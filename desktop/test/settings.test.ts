@@ -5,7 +5,7 @@ import { SettingsStore } from '../src/main/settings'
 import { DEFAULT_OCR_ENDPOINT } from '../src/shared/ipc'
 import { useTempDir } from './helpers'
 
-const DEFAULT_OCR = { mode: 'automatic', endpoint: DEFAULT_OCR_ENDPOINT }
+const DEFAULT_OCR = { mode: 'automatic', provider: 'bundled', localConsent: 'pending', endpoint: DEFAULT_OCR_ENDPOINT }
 const DEFAULT_SETTINGS = { diagnostics: false, sendSelection: [], ocr: DEFAULT_OCR }
 
 describe('SettingsStore', () => {
@@ -62,22 +62,46 @@ describe('SettingsStore', () => {
     const reopened = new SettingsStore(file())
     expect(await reopened.get()).toEqual({ diagnostics: true, sendSelection: ['academics'], ocr: DEFAULT_OCR })
 
-    const ocr = { mode: 'manual', endpoint: 'https://ocr.example.test/v1/ocr' }
+    const ocr = { mode: 'manual', provider: 'external', localConsent: 'pending', endpoint: 'https://ocr.example.test/v1/ocr' }
     expect(await reopened.setOcrSettings(ocr)).toBe(true)
     expect(await new SettingsStore(file()).get()).toEqual({ diagnostics: true, sendSelection: ['academics'], ocr })
   })
 
   it('normalizes hand-edited OCR settings before use', async () => {
     await new SettingsStore(file()).setDiagnostics(false)
-    const ocr = { mode: 'manual', endpoint: '  HTTPS://OCR.EXAMPLE.TEST:443/v1/ocr  ' }
+    const ocr = { mode: 'manual', provider: 'external', localConsent: 'pending', endpoint: '  HTTPS://OCR.EXAMPLE.TEST:443/v1/ocr  ' }
     await writeFile(file(), JSON.stringify({ ocr }))
-    expect((await new SettingsStore(file()).get()).ocr).toEqual({ mode: 'manual', endpoint: 'https://ocr.example.test/v1/ocr' })
+    expect((await new SettingsStore(file()).get()).ocr).toEqual({ mode: 'manual', provider: 'external', localConsent: 'pending', endpoint: 'https://ocr.example.test/v1/ocr' })
 
-    await writeFile(file(), JSON.stringify({ ocr: { mode: 'manual', endpoint: 'https://ocr.example.test/v1/ocr?' } }))
-    expect((await new SettingsStore(file()).get()).ocr).toEqual({ mode: 'manual', endpoint: DEFAULT_OCR_ENDPOINT })
+    await writeFile(file(), JSON.stringify({ ocr: { mode: 'manual', provider: 'external', localConsent: 'pending', endpoint: 'https://ocr.example.test/v1/ocr?' } }))
+    expect((await new SettingsStore(file()).get()).ocr).toEqual({ mode: 'manual', provider: 'external', localConsent: 'pending', endpoint: DEFAULT_OCR_ENDPOINT })
 
     await writeFile(file(), JSON.stringify({ ocr: { mode: true, endpoint: ocr.endpoint } }))
     expect((await new SettingsStore(file()).get()).ocr).toEqual(DEFAULT_OCR)
+  })
+
+  it('migrates legacy providers without inferring consent, preserving Manual', async () => {
+    await new SettingsStore(file()).setDiagnostics(false)
+    for (const [endpoint, provider] of [
+      [DEFAULT_OCR_ENDPOINT, 'bundled'],
+      ['http://localhost:8765/v1/ocr', 'bundled'],
+      ['https://ocr.example.test/v1/ocr', 'external'],
+    ]) {
+      await writeFile(file(), JSON.stringify({ ocr: { mode: 'manual', endpoint } }))
+      expect((await new SettingsStore(file()).get()).ocr).toEqual({ mode: 'manual', endpoint, provider, localConsent: 'pending' })
+    }
+  })
+
+  it('changes permission only through the explicit action, including concurrent preference writes', async () => {
+    const store = new SettingsStore(file())
+    await store.setLocalOcrConsent(true)
+    await store.setOcrSettings({ ...DEFAULT_OCR, mode: 'manual', localConsent: 'denied' })
+    expect((await store.get()).ocr).toEqual({ ...DEFAULT_OCR, mode: 'manual', localConsent: 'allowed' })
+    await Promise.all([
+      store.setLocalOcrConsent(false),
+      store.setOcrSettings({ ...DEFAULT_OCR, provider: 'external', localConsent: 'allowed' }),
+    ])
+    expect((await new SettingsStore(file()).get()).ocr).toEqual({ ...DEFAULT_OCR, provider: 'external', localConsent: 'denied' })
   })
 
   it('returns detached settings and saves concurrent changes together', async () => {
@@ -86,7 +110,7 @@ describe('SettingsStore', () => {
     snapshot.ocr.mode = 'manual'
     expect((await store.get()).ocr).toEqual(DEFAULT_OCR)
 
-    const ocr = { mode: 'manual', endpoint: 'http://[::1]:8765/v1/ocr' }
+    const ocr = { mode: 'manual', provider: 'external', localConsent: 'pending', endpoint: 'http://[::1]:8765/v1/ocr' }
     await Promise.all([store.setSendSelection(['academics']), store.setOcrSettings(ocr), store.setDiagnostics(true)])
     expect(await new SettingsStore(file()).get()).toEqual({ diagnostics: true, sendSelection: ['academics'], ocr })
   })

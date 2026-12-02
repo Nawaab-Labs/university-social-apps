@@ -16,7 +16,7 @@ import type {
 } from '../shared/ipc'
 import type { PortalCredentials } from './credentials'
 import { codeOf, codeOfEntry, describeErrorCode, ScrapeCancelledError, SecurityCodeTimeoutError } from './scraper/errors'
-import type { OcrClientFactory, ScrapeFunction, ScrapeResult, SecurityCodeProvider, StageName } from './scraper/types'
+import type { OcrClientFactory, OcrRecognizer, ScrapeFunction, ScrapeResult, SecurityCodeProvider, StageName } from './scraper/types'
 
 /**
  * One fetch of the student's own records (DS-08, DESK-08).
@@ -41,6 +41,8 @@ const ALLOWED_MIME = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'] as c
 export interface ScrapeControllerDeps {
   scrape: ScrapeFunction
   createOcrClient: OcrClientFactory
+  /** Waits for the permission-controlled bundled runtime before making a local request. */
+  recognizeLocal?: OcrRecognizer
   vault: { load(): Promise<PortalCredentials | null> }
   store: { save<K extends DatasetName>(dataset: K, value: DatasetMap[K]): Promise<void> }
   settings: { get(): Promise<Pick<AppSettings, 'diagnostics' | 'ocr'>> }
@@ -313,7 +315,7 @@ export class ScrapeController {
         this.pendingCode = pending
         this.showCodePrompt(pending)
         if (prompt.mode === 'automatic' && !recognition.signal.aborted) {
-          void this.recognizeCode(pending, ocr.endpoint, recognition.signal)
+          void this.recognizeCode(pending, ocr, recognition.signal)
         }
       })
   }
@@ -325,10 +327,13 @@ export class ScrapeController {
     if (pending.prompt.mode === 'manual') this.deps.onCodeNeeded?.()
   }
 
-  private async recognizeCode(pending: PendingCode, endpoint: string, signal: AbortSignal): Promise<void> {
+  private async recognizeCode(pending: PendingCode, ocr: OcrSettings, signal: AbortSignal): Promise<void> {
     let answer: string | null
     try {
-      const recognize = this.deps.createOcrClient({ endpoint })
+      const recognize = ocr.provider === 'bundled'
+        ? ocr.localConsent === 'allowed' ? this.deps.recognizeLocal : undefined
+        : this.deps.createOcrClient({ endpoint: ocr.endpoint })
+      if (!recognize) throw new Error('On-device OCR is unavailable')
       const { imageBase64: image, mime } = pending.prompt
       answer = await recognize({ image, mime, signal })
     } catch {
