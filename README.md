@@ -241,5 +241,25 @@ team only), now that the builds are notarized. There is no cask yet.
 
 ## Licence
 
-There is no licence file yet. Until one is added, the code in this repository is
-not licensed for reuse.
+This project is licensed under the [PolyForm Strict License 1.0.0](LICENSE), a
+source-available licence. In plain words:
+
+- You may use it for personal, non-commercial purposes: study, research,
+  experiments, hobby projects and personal use. Charities, schools,
+  universities, public research bodies and government institutions may use it
+  too.
+- You may not use it commercially.
+- You may not share it or changed versions of it, and you may not build a
+  copy or a competing app from it.
+- For any other use, contact the maintainers through GitHub.
+
+Please read [LICENSE](LICENSE) for the exact terms; it is the legal text, and
+this summary is not.
+
+The bundled `msrit-scraper` 0.1.0 package is a separate work under the MIT
+licence; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+### Name and logo
+
+The licence covers the code, not the "Better University" name or logo. Forks
+and other projects may not use them.

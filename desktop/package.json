@@ -2,6 +2,7 @@
   "name": "@university-social/desktop",
   "version": "0.1.0-test.6",
   "private": true,
+  "license": "PolyForm-Strict-1.0.0",
   "description": "Better University desktop app: reads your portal records on your own computer.",
   "author": "Nawaab Labs",
   "homepage": "https://github.com/Nawaab-Labs/university-social-apps",
