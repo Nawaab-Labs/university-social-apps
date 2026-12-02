@@ -9,6 +9,7 @@ const LIBRARY_CODES = [
   'portal_unreachable',
   'portal_identity_blocked',
   'portal_network_blocked',
+  'security_code_abstained',
   'security_code_no_provider',
   'security_code_timeout',
   'security_code_too_many_wrong',
@@ -58,7 +59,7 @@ describe('codeOf', () => {
   })
 })
 
-// The real library's error classes and codes (vendored package), one mapping each.
+// The installed npm package's error classes and codes, one mapping each.
 const lib = library as unknown as {
   ERROR_CODES: Record<string, string>
   [name: string]: unknown
@@ -69,6 +70,7 @@ const EXPECTED: Record<string, { className: string; message: RegExp; needs: 'det
   portal_unreachable: { className: 'PortalUnreachableError', message: /could not be reached/, needs: null },
   portal_identity_blocked: { className: 'PortalIdentityBlockedError', message: /turned this browser away/, needs: null },
   portal_network_blocked: { className: 'PortalNetworkBlockedError', message: /does not accept this network/, needs: null },
+  security_code_abstained: { className: 'PortalSecurityCodeError', message: /could not be read confidently/, needs: null },
   security_code_no_provider: { className: 'PortalSecurityCodeError', message: /could not show it/, needs: null },
   security_code_timeout: { className: 'PortalSecurityCodeError', message: /No security code was entered/, needs: null },
   security_code_too_many_wrong: { className: 'PortalSecurityCodeError', message: /not accepted too many times/, needs: null },

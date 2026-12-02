@@ -1,6 +1,9 @@
+import { randomUUID } from 'node:crypto'
 import type { DatasetMap, DatasetName } from '../shared/datasets'
 import type {
   ActionResult,
+  AppSettings,
+  OcrSettings,
   ScrapeIssue,
   ScrapeNeeds,
   ScrapeOutcome,
@@ -13,7 +16,7 @@ import type {
 } from '../shared/ipc'
 import type { PortalCredentials } from './credentials'
 import { codeOf, codeOfEntry, describeErrorCode, ScrapeCancelledError, SecurityCodeTimeoutError } from './scraper/errors'
-import type { ScrapeFunction, ScrapeResult, SecurityCodeProvider, StageName } from './scraper/types'
+import type { OcrClientFactory, ScrapeFunction, ScrapeResult, SecurityCodeProvider, StageName } from './scraper/types'
 
 /**
  * One fetch of the student's own records (DS-08, DESK-08).
@@ -21,14 +24,14 @@ import type { ScrapeFunction, ScrapeResult, SecurityCodeProvider, StageName } fr
  * The rules of the app live here, not in the library:
  *  - it starts only when the student clicks, with the app window showing;
  *  - the Chrome window is always visible (`headless: false`);
- *  - the security code is shown to the student and typed by them; nothing here
- *    reads, guesses or solves it;
+ *  - automatic recognition sends only the code image to the configured provider;
+ *    the student can enter the code directly;
  *  - one login serves every wanted stage, and one run at a time.
  *
  * Nothing in here logs a credential, a code or a library message.
  */
 
-/** How long the app waits for the student to type the code before giving up. */
+/** Total time allowed for recognition and manual entry for one challenge. */
 export const SECURITY_CODE_TIMEOUT_MS = 3 * 60 * 1000
 
 const MAX_CODE_LENGTH = 12
@@ -37,9 +40,10 @@ const ALLOWED_MIME = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'] as c
 
 export interface ScrapeControllerDeps {
   scrape: ScrapeFunction
+  createOcrClient: OcrClientFactory
   vault: { load(): Promise<PortalCredentials | null> }
   store: { save<K extends DatasetName>(dataset: K, value: DatasetMap[K]): Promise<void> }
-  settings: { get(): Promise<{ diagnostics: boolean }> }
+  settings: { get(): Promise<Pick<AppSettings, 'diagnostics' | 'ocr'>> }
   cipher: { isAvailable(): Promise<boolean> }
   findChrome(): Promise<string | null>
   /** True while the app window is showing: the student is at the computer and looking at it. */
@@ -48,7 +52,7 @@ export interface ScrapeControllerDeps {
   diagnosticsDir: string
   /** The state changed; tell the window. */
   onChange(): void
-  /** The portal wants a code: bring the window forward. */
+  /** Manual entry is needed: bring the window forward. */
   onCodeNeeded?(): void
   now?: () => Date
   codeTimeoutMs?: number
@@ -66,8 +70,15 @@ function stagesFor(request: ScrapeRequest): ScrapeStageId[] {
 }
 
 interface PendingCode {
+  prompt: SecurityCodePrompt
+  useManual(reason?: SecurityCodePrompt['reason']): void
   resolve(code: string): void
   reject(error: Error): void
+}
+
+function cleanCode(input: unknown): string | null {
+  const code = typeof input === 'string' ? input.trim() : ''
+  return code.length > 0 && code.length <= MAX_CODE_LENGTH && !/[\p{C}\s]/u.test(code) ? code : null
 }
 
 export class ScrapeController {
@@ -112,7 +123,7 @@ export class ScrapeController {
       }
       const credentials = await this.deps.vault.load()
       if (!credentials) return this.release(fail('no_credentials', 'Save your portal details first.'))
-      const settings = await this.deps.settings.get()
+      const { diagnostics, ocr } = await this.deps.settings.get()
 
       const wanted = stagesFor(request)
       const abort = new AbortController()
@@ -120,7 +131,7 @@ export class ScrapeController {
       const steps: StepProgress[] = [{ id: 'login', state: 'pending' }, ...wanted.map((id) => ({ id, state: 'pending' as const }))]
       this.status = { phase: 'running', steps, securityCode: null, cancelling: false }
       this.deps.onChange()
-      this.finished = this.execute({ credentials, wanted, abort, diagnostics: settings.diagnostics })
+      this.finished = this.execute({ credentials, wanted, abort, diagnostics, ocr })
       return { ok: true }
     } catch (error) {
       console.error('could not start a fetch:', error instanceof Error ? error.name : 'unknown')
@@ -131,27 +142,35 @@ export class ScrapeController {
   /** Stop the run: closes Chrome, and nothing is saved. */
   cancel(): ActionResult {
     if (!this.busy || !this.abort || this.status.phase !== 'running') return fail('not_running', 'Nothing is being fetched.')
+    const hadPrompt = this.pendingCode !== null
     this.status = { ...this.status, cancelling: true, securityCode: null }
     this.abort.abort()
-    this.pendingCode?.reject(new ScrapeCancelledError())
-    this.pendingCode = null
-    this.deps.onChange()
+    if (!hadPrompt) this.deps.onChange()
+    return { ok: true }
+  }
+
+  useManualSecurityCode(requestId: unknown): ActionResult {
+    const pending = this.matchCodeRequest(requestId)
+    if ('ok' in pending) return pending
+    pending.useManual()
     return { ok: true }
   }
 
   /** The student's answer to the code prompt. It goes to the library as it is typed, trimmed. */
-  submitSecurityCode(input: unknown): ActionResult {
-    if (!this.pendingCode) return fail('not_running', 'The portal is not asking for a code right now.')
-    const code = typeof input === 'string' ? input.trim() : ''
-    if (code.length === 0 || code.length > MAX_CODE_LENGTH || /[\p{C}\s]/u.test(code)) {
-      return fail('invalid_input', 'Type the characters shown in the picture.')
-    }
-    const pending = this.pendingCode
-    this.pendingCode = null
-    if (this.status.phase === 'running') this.status = { ...this.status, securityCode: null }
-    this.deps.onChange()
+  submitSecurityCode(input: unknown, requestId: unknown): ActionResult {
+    const pending = this.matchCodeRequest(requestId)
+    if ('ok' in pending) return pending
+    if (pending.prompt.mode !== 'manual') return fail('invalid_input', 'Switch to manual entry to type the code.')
+    const code = cleanCode(input)
+    if (code === null) return fail('invalid_input', 'Type the characters shown in the picture.')
     pending.resolve(code)
     return { ok: true }
+  }
+
+  private matchCodeRequest(requestId: unknown): PendingCode | Failure {
+    if (typeof requestId !== 'string' || requestId.length === 0) return fail('invalid_input', 'A security code request is required.')
+    if (this.pendingCode?.prompt.requestId !== requestId) return fail('not_running', 'This security code request has ended.')
+    return this.pendingCode
   }
 
   private release<T>(result: T): T {
@@ -167,6 +186,7 @@ export class ScrapeController {
     wanted: ScrapeStageId[]
     abort: AbortController
     diagnostics: boolean
+    ocr: OcrSettings
   }): Promise<void> {
     const { abort, wanted } = run
     let result: ScrapeResult | null = null
@@ -177,7 +197,7 @@ export class ScrapeController {
         stages: wanted as StageName[],
         headless: false,
         signal: abort.signal,
-        onSecurityCode: this.codeProvider(abort.signal),
+        onSecurityCode: this.codeProvider(abort.signal, run.ocr),
         onStage: (stage) => this.markStage(stage),
         onProgress: ({ stage, done, total }) => this.markProgress(stage, done, total),
         ...(run.diagnostics
@@ -193,7 +213,7 @@ export class ScrapeController {
       thrown = error
     }
 
-    this.pendingCode = null
+    this.pendingCode?.reject(new ScrapeCancelledError())
     let last
     try {
       last = abort.signal.aborted ? this.cancelledResult() : await this.finish(wanted, result, thrown, run.diagnostics)
@@ -238,46 +258,82 @@ export class ScrapeController {
     })
   }
 
-  private codeProvider(signal: AbortSignal): SecurityCodeProvider {
+  private codeProvider(runSignal: AbortSignal, ocr: OcrSettings): SecurityCodeProvider {
     return (request) =>
       new Promise<string>((resolve, reject) => {
+        const signal = request.signal && request.signal !== runSignal ? AbortSignal.any([runSignal, request.signal]) : runSignal
+        if (signal.aborted || this.abort?.signal !== runSignal) return reject(new ScrapeCancelledError())
+        if (this.pendingCode) return reject(new Error('A security code request is already pending.'))
         const image = typeof request.image === 'string' ? request.image : ''
-        const mime = (ALLOWED_MIME as readonly string[]).includes(request.mime) ? (request.mime as SecurityCodePrompt['mime']) : null
-        if (signal.aborted) return reject(new ScrapeCancelledError())
+        const mime = ALLOWED_MIME.find((value) => value === request.mime)
         if (!mime || image.length === 0 || image.length > MAX_IMAGE_BASE64_LENGTH || !/^[A-Za-z0-9+/=]+$/.test(image)) {
           // Not an image we can safely show. The student cannot be asked, so the login ends.
           return reject(new Error('The code image was not usable.'))
         }
-        const expiresAt = new Date(this.now().getTime() + this.codeTimeoutMs).toISOString()
-        const timer = setTimeout(() => settle(() => reject(new SecurityCodeTimeoutError())), this.codeTimeoutMs)
+        const recognition = new AbortController()
+        const retry = request.attempt > 1
+        const prompt: SecurityCodePrompt = {
+          requestId: randomUUID(),
+          mode: retry ? 'manual' : ocr.mode,
+          ...(retry ? { reason: 'rejected' } : {}),
+          imageBase64: image,
+          mime,
+          attempt: request.attempt,
+          maxAttempts: request.maxAttempts,
+          expiresAt: new Date(this.now().getTime() + this.codeTimeoutMs).toISOString(),
+        }
         const settle = (finish: () => void): void => {
+          if (this.pendingCode !== pending) return
+          this.pendingCode = null
           clearTimeout(timer)
           signal.removeEventListener('abort', onAbort)
-          if (this.pendingCode === pending) this.pendingCode = null
           if (this.status.phase === 'running') this.status = { ...this.status, securityCode: null }
+          recognition.abort()
           finish()
           this.deps.onChange()
         }
-        const onAbort = (): void => settle(() => reject(new ScrapeCancelledError()))
         const pending: PendingCode = {
-          resolve: (code) => {
-            clearTimeout(timer)
-            signal.removeEventListener('abort', onAbort)
-            resolve(code)
+          prompt,
+          useManual: (reason) => {
+            if (this.pendingCode !== pending || pending.prompt.mode === 'manual') return
+            pending.prompt = { ...prompt, mode: 'manual', ...(reason ? { reason } : {}) }
+            recognition.abort()
+            this.showCodePrompt(pending)
           },
+          resolve: (code) => settle(() => resolve(code)),
           reject: (error) => settle(() => reject(error)),
         }
+        const onAbort = (): void => pending.reject(new ScrapeCancelledError())
+        const timer = setTimeout(() => pending.reject(new SecurityCodeTimeoutError()), this.codeTimeoutMs)
         signal.addEventListener('abort', onAbort, { once: true })
         this.pendingCode = pending
-        if (this.status.phase === 'running') {
-          this.status = {
-            ...this.status,
-            securityCode: { imageBase64: image, mime, attempt: request.attempt, maxAttempts: request.maxAttempts, expiresAt },
-          }
+        this.showCodePrompt(pending)
+        if (prompt.mode === 'automatic' && !recognition.signal.aborted) {
+          void this.recognizeCode(pending, ocr.endpoint, recognition.signal)
         }
-        this.deps.onChange()
-        this.deps.onCodeNeeded?.()
       })
+  }
+
+  private showCodePrompt(pending: PendingCode): void {
+    if (this.pendingCode !== pending || this.status.phase !== 'running') return
+    this.status = { ...this.status, securityCode: pending.prompt }
+    this.deps.onChange()
+    if (pending.prompt.mode === 'manual') this.deps.onCodeNeeded?.()
+  }
+
+  private async recognizeCode(pending: PendingCode, endpoint: string, signal: AbortSignal): Promise<void> {
+    let answer: string | null
+    try {
+      const recognize = this.deps.createOcrClient({ endpoint })
+      const { imageBase64: image, mime } = pending.prompt
+      answer = await recognize({ image, mime, signal })
+    } catch {
+      pending.useManual('unavailable')
+      return
+    }
+    if (signal.aborted) return
+    if (typeof answer === 'string' && /^[A-Z0-9]{5}$/.test(answer)) pending.resolve(answer)
+    else pending.useManual(answer === null ? 'abstained' : 'unavailable')
   }
 
   // ----- the outcome -------------------------------------------------------

@@ -3,6 +3,7 @@ import { rm } from 'node:fs/promises'
 import { DATASET_NAMES } from '../shared/datasets'
 import {
   IPC,
+  OCR_ENDPOINT_GUIDANCE,
   type ActionError,
   type ActionResult,
   type AppState,
@@ -66,6 +67,9 @@ export async function buildState(deps: IpcDeps): Promise<AppState> {
       }
     }
   }
+  const settings = await deps.settings.get()
+  const account = await accountState(deps, secureAvailable)
+  const history = secureAvailable ? await historySummary(deps) : { count: 0, lastAt: null }
   return {
     appVersion: deps.appVersion,
     platform: process.platform,
@@ -75,9 +79,9 @@ export async function buildState(deps: IpcDeps): Promise<AppState> {
     credentials,
     stored,
     scrape: deps.scrape.state,
-    settings: await deps.settings.get(),
-    account: await accountState(deps, secureAvailable),
-    send: { history: secureAvailable ? await historySummary(deps) : { count: 0, lastAt: null } },
+    settings,
+    account,
+    send: { history },
   }
 }
 
@@ -210,7 +214,9 @@ export function createHandlers(deps: IpcDeps, broadcast: () => void): Record<str
 
     [IPC.cancelScrape]: async (): Promise<ActionResult> => deps.scrape.cancel(),
 
-    [IPC.submitSecurityCode]: async (code): Promise<ActionResult> => deps.scrape.submitSecurityCode(code),
+    [IPC.useManualSecurityCode]: async (requestId): Promise<ActionResult> => deps.scrape.useManualSecurityCode(requestId),
+
+    [IPC.submitSecurityCode]: async (code, requestId): Promise<ActionResult> => deps.scrape.submitSecurityCode(code, requestId),
 
     [IPC.getResults]: () => loadResults(deps),
 
@@ -229,6 +235,18 @@ export function createHandlers(deps: IpcDeps, broadcast: () => void): Record<str
       return { ok: true }
     },
 
+    [IPC.setOcrSettings]: async (options): Promise<ActionResult> => {
+      try {
+        if (!(await deps.settings.setOcrSettings(options))) {
+          return fail('invalid_input', `Choose an OCR mode and enter a valid endpoint. ${OCR_ENDPOINT_GUIDANCE}`)
+        }
+        broadcast()
+        return { ok: true }
+      } catch {
+        return fail('failed', 'Could not save your OCR settings.')
+      }
+    },
+
     [IPC.signIn]: () => deps.account.signIn(),
 
     [IPC.cancelSignIn]: async (): Promise<ActionResult> => deps.account.cancelSignIn(),
@@ -238,7 +256,7 @@ export function createHandlers(deps: IpcDeps, broadcast: () => void): Record<str
       return deps.account.signOut()
     },
 
-    // The only way anything leaves this computer. The window passes the names of the ticked data sets; the main process
+    // The window passes the names of the ticked data sets; the main process
     // checks them, builds the body itself and needs the window to be showing (DS-08).
     [IPC.sendRecords]: (request) => deps.push.send(request),
 

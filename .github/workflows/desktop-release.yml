@@ -267,6 +267,12 @@ jobs:
           cat > notes.md <<EOF
           **Test builds** of the Better University desktop app, version \`$version\`. The macOS app is signed by Nawaab Labs and notarized by Apple. These are early test builds: things can change or break between versions. Report problems in this repository's Issues.
 
+          ## Portal security code
+
+          This build tries automatic OCR first, using msrit-scraper 0.3.0. Run the scraper project's [local OCR service](https://github.com/nawaab-code/MSRIT-scraper#local-ocr-service), or set a trusted OCR endpoint in Settings. The default endpoint runs on your own computer. The service receives only the security-code image.
+
+          Choose Manual in Settings or use **Type it myself** during recognition. If OCR is unavailable, uncertain, or the portal rejects its answer, the app offers manual entry. The OCR model runs in the separate service.
+
           ## macOS
 
           Pick the file for your Mac: \`arm64\` for Apple silicon (M1 and later), \`x64\` for Intel.

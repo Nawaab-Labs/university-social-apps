@@ -119,7 +119,8 @@ button:disabled {
 }
 
 button:focus-visible,
-input:focus-visible {
+input:focus-visible,
+select:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
@@ -271,4 +272,12 @@ th {
 
 .centre-row {
   justify-content: center;
+}
+
+.ocr-settings {
+  margin-bottom: 18px;
+}
+
+.code-box form {
+  margin-bottom: 10px;
 }

@@ -50,6 +50,10 @@ const MESSAGES: Record<string, ErrorInfo> = {
     message: 'No security code was entered in time. Start again when you are ready to type it.',
     needs: null,
   },
+  security_code_abstained: {
+    message: 'The security code could not be read confidently. Try again or choose manual entry in Settings.',
+    needs: null,
+  },
   security_code_no_provider: {
     message: 'The portal asked for a security code and the app could not show it. Try again.',
     needs: null,

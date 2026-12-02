@@ -2,7 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { PortalCredentials } from '../src/main/credentials'
 import { ScrapeController, type ScrapeControllerDeps } from '../src/main/scrapeController'
 import { SecurityCodeTimeoutError } from '../src/main/scraper/errors'
-import type { ScrapeOptions, ScrapeResult } from '../src/main/scraper/types'
+import type { OcrRecognizer, ScrapeOptions, ScrapeResult, SecurityCodeRequest } from '../src/main/scraper/types'
+import { DEFAULT_OCR_ENDPOINT, type OcrSettings } from '../src/shared/ipc'
 import { sampleAcademicHistory, sampleAcademics } from './fixtures'
 
 const CREDS: PortalCredentials = {
@@ -11,6 +12,8 @@ const CREDS: PortalCredentials = {
   secondFactor: { type: 'father_mobile', value: '58392716' },
 }
 const PNG = 'iVBORw0KGgo='
+const MANUAL_OCR: OcrSettings = { mode: 'manual', endpoint: DEFAULT_OCR_ENDPOINT }
+const AUTOMATIC_OCR: OcrSettings = { mode: 'automatic', endpoint: 'https://ocr.example.test/v1/ocr' }
 
 /** A library whose `scrape` is a promise the test finishes by hand. */
 function fakeLibrary() {
@@ -41,13 +44,14 @@ function setup(overrides: Partial<ScrapeControllerDeps> = {}, credentials: Porta
   const onCodeNeeded = vi.fn()
   const deps: ScrapeControllerDeps = {
     scrape: library.scrape,
+    createOcrClient: vi.fn(() => async () => null),
     vault: { load: async () => credentials },
     store: {
       save: async (name, value) => {
         saved[name] = value
       },
     },
-    settings: { get: async () => ({ diagnostics: false }) },
+    settings: { get: async () => ({ diagnostics: false, ocr: MANUAL_OCR }) },
     cipher: { isAvailable: async () => true },
     findChrome: async () => '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
     isWindowVisible: () => true,
@@ -60,11 +64,41 @@ function setup(overrides: Partial<ScrapeControllerDeps> = {}, credentials: Porta
   return { controller: new ScrapeController(deps), library, saved, onChange, onCodeNeeded }
 }
 
+function setupAutomatic(overrides: Partial<ScrapeControllerDeps> = {}) {
+  let complete!: (code: string | null) => void
+  let deny!: (error: Error) => void
+  const recognize = vi.fn<OcrRecognizer>(
+    () => new Promise((resolve, reject) => {
+      complete = resolve
+      deny = reject
+    }),
+  )
+  const createOcrClient = vi.fn(() => recognize)
+  const setupResult = setup({
+    settings: { get: async () => ({ diagnostics: false, ocr: AUTOMATIC_OCR }) },
+    createOcrClient,
+    ...overrides,
+  })
+  return {
+    ...setupResult,
+    createOcrClient,
+    recognize,
+    complete: (code: string | null) => complete(code),
+    deny: (error: Error) => deny(error),
+  }
+}
+
 type Running = Extract<ScrapeController['state'], { phase: 'running' }>
 const running = (controller: ScrapeController): Running => {
   const state = controller.state
   if (state.phase !== 'running') throw new Error('not running')
   return state
+}
+
+function codePrompt(controller: ScrapeController): NonNullable<Running['securityCode']> {
+  const prompt = running(controller).securityCode
+  if (!prompt) throw new Error('No security code prompt')
+  return prompt
 }
 const last = (controller: ScrapeController) => {
   const state = controller.state
@@ -102,7 +136,7 @@ describe('starting a fetch', () => {
 
   it('turns diagnostics on only when the setting is on', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
-    const { controller, library } = setup({ settings: { get: async () => ({ diagnostics: true }) } })
+    const { controller, library } = setup({ settings: { get: async () => ({ diagnostics: true, ocr: MANUAL_OCR }) } })
     await controller.start({ feeProfile: false })
     expect(library.options.diagnosticsDir).toBe('/tmp/diag')
     library.options.log?.('INFO', 'quiet')
@@ -168,16 +202,20 @@ describe('progress', () => {
 })
 
 describe('the security code', () => {
-  const ask = (library: ReturnType<typeof fakeLibrary>, extra: Partial<{ attempt: number; image: string; mime: string }> = {}) =>
+  const ask = (library: ReturnType<typeof fakeLibrary>, extra: Partial<SecurityCodeRequest> = {}) =>
     library.options.onSecurityCode({ image: PNG, mime: 'image/png', attempt: 1, maxAttempts: 3, ...extra })
 
   it('shows the portal’s image to the student and passes back exactly what they type', async () => {
-    const { controller, library, onCodeNeeded } = setup()
+    const createOcrClient = vi.fn(() => async () => null)
+    const { controller, library, onCodeNeeded } = setup({ createOcrClient })
     await controller.start({ feeProfile: false })
     const answer = ask(library)
-    expect(running(controller).securityCode).toMatchObject({ imageBase64: PNG, mime: 'image/png', attempt: 1, maxAttempts: 3 })
+    const prompt = codePrompt(controller)
+    expect(prompt).toMatchObject({ imageBase64: PNG, mime: 'image/png', attempt: 1, maxAttempts: 3, mode: 'manual' })
+    expect(prompt).not.toHaveProperty('reason')
+    expect(createOcrClient).not.toHaveBeenCalled()
     expect(onCodeNeeded).toHaveBeenCalledOnce()
-    expect(controller.submitSecurityCode('  aB3x ')).toEqual({ ok: true })
+    expect(controller.submitSecurityCode('  aB3x ', prompt.requestId)).toEqual({ ok: true })
     await expect(answer).resolves.toBe('aB3x')
     expect(running(controller).securityCode).toBeNull()
   })
@@ -186,31 +224,143 @@ describe('the security code', () => {
     const { controller, library } = setup()
     await controller.start({ feeProfile: false })
     const answer = ask(library)
+    const { requestId } = codePrompt(controller)
     for (const bad of ['', '   ', 'x'.repeat(13), 'a b', 'a\u0000b', 5, null, undefined]) {
-      expect(controller.submitSecurityCode(bad)).toMatchObject({ ok: false, error: 'invalid_input' })
+      expect(controller.submitSecurityCode(bad, requestId)).toMatchObject({ ok: false, error: 'invalid_input' })
     }
     expect(running(controller).securityCode).not.toBeNull()
-    controller.submitSecurityCode('ok12')
+    controller.submitSecurityCode('ok12', requestId)
     await expect(answer).resolves.toBe('ok12')
   })
 
   it('refuses an answer when no code was asked for', async () => {
     const { controller } = setup()
-    expect(controller.submitSecurityCode('abcd')).toMatchObject({ ok: false, error: 'not_running' })
+    expect(controller.submitSecurityCode('abcd', 'ended')).toMatchObject({ ok: false, error: 'not_running' })
     await controller.start({ feeProfile: false })
-    expect(controller.submitSecurityCode('abcd')).toMatchObject({ ok: false, error: 'not_running' })
+    expect(controller.submitSecurityCode('abcd', 'ended')).toMatchObject({ ok: false, error: 'not_running' })
   })
 
   it('asks again with the new image after a wrong code', async () => {
     const { controller, library } = setup()
     await controller.start({ feeProfile: false })
     const first = ask(library)
-    controller.submitSecurityCode('wrong')
+    const firstId = codePrompt(controller).requestId
+    controller.submitSecurityCode('wrong', firstId)
     await first
     const second = ask(library, { attempt: 2, image: 'AAAA' })
-    expect(running(controller).securityCode).toMatchObject({ attempt: 2, imageBase64: 'AAAA' })
-    controller.submitSecurityCode('right')
+    const prompt = codePrompt(controller)
+    expect(prompt).toMatchObject({ attempt: 2, imageBase64: 'AAAA', mode: 'manual', reason: 'rejected' })
+    expect(prompt.requestId).not.toBe(firstId)
+    expect(controller.submitSecurityCode('stale', firstId)).toMatchObject({ ok: false, error: 'not_running' })
+    controller.submitSecurityCode('right', prompt.requestId)
     await expect(second).resolves.toBe('right')
+  })
+
+  it('passes the recognized code to the library and uses manual entry if the portal rejects it', async () => {
+    const t = setupAutomatic()
+    await t.controller.start({ feeProfile: false })
+    const first = ask(t.library)
+    const automatic = codePrompt(t.controller)
+    expect(automatic).toMatchObject({ mode: 'automatic', attempt: 1, expiresAt: '2026-03-01T10:03:00.000Z' })
+    expect(t.createOcrClient).toHaveBeenCalledExactlyOnceWith({ endpoint: AUTOMATIC_OCR.endpoint })
+    expect(t.recognize).toHaveBeenCalledExactlyOnceWith({ image: PNG, mime: 'image/png', signal: expect.any(AbortSignal) })
+    expect(t.onCodeNeeded).not.toHaveBeenCalled()
+    expect(t.controller.submitSecurityCode('typed', automatic.requestId)).toMatchObject({ ok: false, error: 'invalid_input' })
+
+    t.complete('ABC12')
+    await expect(first).resolves.toBe('ABC12')
+    expect(running(t.controller).securityCode).toBeNull()
+
+    const second = ask(t.library, { attempt: 2, image: 'AAAA' })
+    const manual = codePrompt(t.controller)
+    expect(manual).toMatchObject({ mode: 'manual', reason: 'rejected', attempt: 2, imageBase64: 'AAAA' })
+    expect(manual.requestId).not.toBe(automatic.requestId)
+    expect(t.recognize).toHaveBeenCalledOnce()
+    expect(t.onCodeNeeded).toHaveBeenCalledOnce()
+    expect(t.controller.submitSecurityCode('new123', manual.requestId)).toEqual({ ok: true })
+    await expect(second).resolves.toBe('new123')
+  })
+
+  it.each([
+    { result: null, reason: 'abstained' },
+    { result: new Error('private provider details'), reason: 'unavailable' },
+    { result: 'AB', reason: 'unavailable' },
+    { result: 'A!BCD', reason: 'unavailable' },
+  ])('keeps the same challenge and deadline when OCR is $reason', async ({ result, reason }) => {
+    const t = setupAutomatic()
+    await t.controller.start({ feeProfile: false })
+    const answer = ask(t.library)
+    const automatic = codePrompt(t.controller)
+    if (result instanceof Error) t.deny(result)
+    else t.complete(result)
+    await Promise.resolve()
+
+    expect(codePrompt(t.controller)).toEqual({ ...automatic, mode: 'manual', reason })
+    expect(t.onCodeNeeded).toHaveBeenCalledOnce()
+    expect(t.controller.submitSecurityCode('manual1', automatic.requestId)).toEqual({ ok: true })
+    await expect(answer).resolves.toBe('manual1')
+  })
+
+  it('aborts OCR on manual takeover and ignores a result that arrives during a later challenge', async () => {
+    const t = setupAutomatic()
+    await t.controller.start({ feeProfile: false })
+    const first = ask(t.library)
+    const automatic = codePrompt(t.controller)
+    const signal = t.recognize.mock.calls[0]?.[0].signal
+    expect(signal?.aborted).toBe(false)
+    expect(t.controller.useManualSecurityCode(automatic.requestId)).toEqual({ ok: true })
+    expect(signal?.aborted).toBe(true)
+    expect(codePrompt(t.controller)).toEqual({ ...automatic, mode: 'manual' })
+
+    expect(t.controller.submitSecurityCode('manual1', automatic.requestId)).toEqual({ ok: true })
+    await expect(first).resolves.toBe('manual1')
+    const second = ask(t.library, { attempt: 2, image: 'AAAA' })
+    const later = codePrompt(t.controller)
+    const changes = t.onChange.mock.calls.length
+    t.complete('STALE')
+    await Promise.resolve()
+
+    expect(t.onChange).toHaveBeenCalledTimes(changes)
+    expect(codePrompt(t.controller)).toEqual(later)
+    expect(t.controller.useManualSecurityCode(automatic.requestId)).toMatchObject({ ok: false, error: 'not_running' })
+    expect(t.controller.submitSecurityCode('manual2', later.requestId)).toEqual({ ok: true })
+    await expect(second).resolves.toBe('manual2')
+  })
+
+  it('aborts an in-flight OCR request when the fetch is cancelled', async () => {
+    const t = setupAutomatic()
+    await t.controller.start({ feeProfile: false })
+    const answer = ask(t.library)
+    const cancelled = expect(answer).rejects.toMatchObject({ code: 'cancelled' })
+    const signal = t.recognize.mock.calls[0]?.[0].signal
+    t.controller.cancel()
+    await cancelled
+    await t.controller.whenIdle()
+    expect(signal?.aborted).toBe(true)
+    t.deny(new Error('provider finished after cancellation'))
+    await Promise.resolve()
+    expect(last(t.controller).outcome).toBe('cancelled')
+    expect(t.onCodeNeeded).not.toHaveBeenCalled()
+  })
+
+  it('includes OCR in the challenge deadline and ignores a result that arrives after it', async () => {
+    vi.useFakeTimers()
+    try {
+      const t = setupAutomatic({ codeTimeoutMs: 1000 })
+      await t.controller.start({ feeProfile: false })
+      const answer = ask(t.library)
+      const timedOut = expect(answer).rejects.toBeInstanceOf(SecurityCodeTimeoutError)
+
+      await vi.advanceTimersByTimeAsync(1000)
+      await timedOut
+      expect(t.recognize.mock.calls[0]?.[0].signal?.aborted).toBe(true)
+      t.complete('STALE')
+      await Promise.resolve()
+      expect(running(t.controller).securityCode).toBeNull()
+      expect(t.onCodeNeeded).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('gives up with a plain message when the student does not type it in time', async () => {
@@ -241,12 +391,13 @@ describe('the security code', () => {
   })
 
   it('refuses anything that is not a small image, so the window never shows odd content', async () => {
-    const { controller, library } = setup()
+    const { controller, library, createOcrClient } = setupAutomatic()
     await controller.start({ feeProfile: false })
     for (const bad of [{ mime: 'text/html' }, { mime: 'image/svg+xml' }, { image: '' }, { image: '<script>' }, { image: 'A'.repeat(400_001) }]) {
       await expect(ask(library, bad)).rejects.toThrow()
       expect(running(controller).securityCode).toBeNull()
     }
+    expect(createOcrClient).not.toHaveBeenCalled()
   })
 })
 
@@ -446,7 +597,7 @@ describe('diagnostics detail', () => {
     await off.controller.whenIdle()
     expect(JSON.stringify(last(off.controller))).not.toContain('Target closed')
 
-    const on = setup({ settings: { get: async () => ({ diagnostics: true }) } })
+    const on = setup({ settings: { get: async () => ({ diagnostics: true, ocr: MANUAL_OCR }) } })
     await on.controller.start({ feeProfile: false })
     on.library.finish({ errors: [{ stage: 'login', code: 'unknown', message: 'locator.click: Target closed' }] })
     await on.controller.whenIdle()
@@ -456,17 +607,23 @@ describe('diagnostics detail', () => {
 })
 
 describe('what is never logged', () => {
-  it('keeps the details, the code and the library’s messages out of every console call', async () => {
+  it('keeps login data and OCR errors out of console calls', async () => {
     const spies = (['log', 'info', 'warn', 'error', 'debug'] as const).map((m) => vi.spyOn(console, m).mockImplementation(() => undefined))
-    const { controller, library } = setup()
+    const { controller, library, deny } = setupAutomatic()
     await controller.start({ feeProfile: false })
     const answer = library.options.onSecurityCode({ image: PNG, mime: 'image/png', attempt: 1, maxAttempts: 3 })
-    controller.submitSecurityCode('TYPED7')
+    const providerDetail = 'synthetic provider error with private detail'
+    deny(new Error(providerDetail))
+    await Promise.resolve()
+    expect(codePrompt(controller)).toMatchObject({ mode: 'manual', reason: 'unavailable' })
+    controller.submitSecurityCode('TYPED7', codePrompt(controller).requestId)
     await answer
     library.throwError(new Error(`boom ${CREDS.usn} ${CREDS.secondFactor.value} TYPED7`))
     await controller.whenIdle()
     const printed = spies.flatMap((spy) => spy.mock.calls.flat().map(String)).join('\n')
-    for (const secret of [CREDS.usn, CREDS.secondFactor.value, 'TYPED7', '2001', PNG]) expect(printed).not.toContain(secret)
+    for (const secret of [CREDS.usn, CREDS.secondFactor.value, 'TYPED7', '2001', PNG, providerDetail, AUTOMATIC_OCR.endpoint]) {
+      expect(printed).not.toContain(secret)
+    }
     vi.restoreAllMocks()
   })
 })
