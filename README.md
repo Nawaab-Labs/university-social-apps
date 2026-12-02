@@ -371,8 +371,10 @@ two values end up inside every published build, which is why they are not
 treated as confidential (see "Signing in and sending").
 
 The "Desktop test build" workflow checks that the tag and `package.json` agree
-and that the tagged commit is on `main` (it fails if not), runs lint, typecheck and tests, builds on one macOS,
-one Linux and one Windows runner, then creates the pre-release. Allow about 15 minutes, longer while Apple notarizes. It
+and that the tagged commit is on `main` (it fails if not), runs lint, typecheck and tests, then builds the OCR runtime and app on two native
+macOS runners (Apple Silicon and Intel), one Linux runner and one Windows
+runner before creating the pre-release. Runtime freezing, signing and Apple
+notarization can extend the build time. It
 runs only on a `desktop-v*` tag push; "Run workflow" in the Actions tab builds
 everything without publishing, and keeps the files for 7 days as workflow
 artifacts.
