@@ -287,7 +287,7 @@ jobs:
           $signature = Get-AuthenticodeSignature $installer.FullName
           "Installer signature: $($signature.Status)"
           if ($signature.Status -ne 'NotSigned') { throw "The installer is expected to be unsigned, but its signature status is $($signature.Status)." }
-      # A first look on a real Windows machine: the installer installs for the current user, the installed
+      # A first look on a real Windows machine: the installer installs for the current user (silently), the installed
       # app stays up for ten seconds (it opens its window and tray icon), and it uninstalls.
       - name: Install, start and uninstall the app
         shell: pwsh

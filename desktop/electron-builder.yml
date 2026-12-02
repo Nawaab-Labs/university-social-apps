@@ -63,10 +63,13 @@ win:
     - target: zip
       arch: x64
 nsis:
-  # One click, installed for the current user only (no administrator prompt), like the macOS app in
-  # Applications. Start-menu and desktop shortcuts, and an uninstaller in Settings > Apps.
-  oneClick: true
+  # Installed for the current user only (no administrator prompt), like the macOS app in Applications,
+  # with Start-menu and desktop shortcuts and an uninstaller in Settings > Apps. Not "one click": that
+  # mode names the install folder after the npm package (`@university-socialdesktop`), while the
+  # assisted installer uses the product name. The folder is fixed, so the wizard stays short.
+  oneClick: false
   perMachine: false
+  allowToChangeInstallationDirectory: false
   # No updater on Windows, so no differential-update blockmap either.
   differentialPackage: false
   # Uninstalling keeps the student's encrypted data; "Forget my details" in the app removes it.
