@@ -21,6 +21,7 @@ import type { ScrapeController } from './scrapeController'
 import { ChromeNotInstalledError } from './scraper/errors'
 import { SecureStorageDecryptError, SecureStorageUnavailableError, saveSessionToKeychain, type Cipher } from './secureStorage'
 import type { SettingsStore } from './settings'
+import type { UpdateController } from './updateController'
 import { isTrustedUrl } from './window'
 
 export interface IpcDeps {
@@ -35,6 +36,8 @@ export interface IpcDeps {
   account: AccountController
   push: PushController
   history: SendHistoryStore
+  /** Update checks and the student-approved download and restart (DESK-14). */
+  update: UpdateController
   /** Folder the library writes snapshots into when diagnostics are on. */
   diagnosticsDir: string
 }
@@ -84,6 +87,7 @@ export async function buildState(deps: IpcDeps): Promise<AppState> {
     settings,
     account,
     send: { history },
+    update: deps.update.state,
   }
 }
 
@@ -286,6 +290,18 @@ export function createHandlers(deps: IpcDeps, broadcast: () => void): Record<str
         if (!(error instanceof SecureStorageDecryptError)) throw error
         return []
       }
+    },
+
+    // Updates (DESK-14). None takes an argument: the main process knows which release it offered.
+    [IPC.checkForUpdate]: () => deps.update.check(),
+    [IPC.downloadUpdate]: () => deps.update.download(),
+    [IPC.installUpdate]: () => deps.update.install(),
+    [IPC.openUpdatePage]: async (): Promise<ActionResult> => {
+      // A fixed address built from the release the app itself found; the window cannot choose what we open.
+      const url = deps.update.pageUrl
+      if (!url) return fail('no_update', 'There is no update page to open.')
+      await shell.openExternal(url)
+      return { ok: true }
     },
   }
 }

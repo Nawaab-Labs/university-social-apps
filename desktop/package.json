@@ -16,14 +16,18 @@
     "package:dir": "electron-vite build && electron-builder --dir --publish never -c.mac.identity=- -c.mac.hardenedRuntime=false -c.mac.notarize=false",
     "package:mac": "electron-vite build && electron-builder --mac --arm64 --x64 --publish never",
     "package:mac:adhoc": "electron-vite build && electron-builder --mac --arm64 --x64 --publish never -c.mac.identity=- -c.mac.hardenedRuntime=false -c.mac.notarize=false",
-    "package:linux": "electron-vite build && electron-builder --linux --x64 --publish never"
+    "package:linux": "electron-vite build && electron-builder --linux --x64 --publish never",
+    "package:win": "electron-vite build && electron-builder --win --x64 --publish never"
   },
   "dependencies": {
+    "electron-updater": "^6.8.11",
     "msrit-scraper": "0.3.0",
-    "playwright-core": "^1.65.1"
+    "playwright-core": "^1.65.1",
+    "semver": "^7.8.6"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
+    "@types/semver": "^7.8.0",
     "electron": "45.5.0",
     "electron-builder": "^26.18.0",
     "electron-vite": "^6.0.0",

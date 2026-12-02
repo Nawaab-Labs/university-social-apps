@@ -5,7 +5,17 @@
 # `package:mac:adhoc`) override identity, hardened runtime and notarization
 # on the command line. The app icon is build/icon.png (the iOS app's cap in the
 # macOS rounded shape); electron-builder makes the .icns and Linux sizes from it.
-# Auto-update is still to come (it needs this repository to be public).
+# Auto-update (DESK-14): the `publish` block below makes electron-builder write the update files
+# (latest-mac.yml, latest-linux.yml and the .blockmap files) next to the installers; the release
+# workflow uploads them to the same GitHub release. The macOS zip is what a Mac updates from, the
+# AppImage is what a Linux install updates from. `--publish never` stays on every script: nothing is
+# uploaded from here, the workflow does that. The app picks the release itself and ignores this
+# block's feed at run time (see desktop/src/main/updatePolicy.ts for why).
+#
+# Windows (DESK-15): an unsigned x64 NSIS installer and a zip, for GitHub releases. There is no signing
+# certificate (the owner decided to ship unsigned for now), so SmartScreen warns; the release notes
+# say how to get past it. There is no Windows updater either: updatePolicy.ts keeps updates off on
+# win32, and the workflow uploads neither `latest.yml` nor a `.blockmap` for Windows.
 appId: com.nawaablabs.university.desktop
 productName: Better University
 directories:
@@ -17,6 +27,14 @@ files:
 # One naming scheme for every file, so SHA256SUMS.txt and the release notes
 # can refer to them without guessing.
 artifactName: Better-University-${version}-${os}-${arch}.${ext}
+publish:
+  provider: github
+  owner: Nawaab-Labs
+  repo: university-social-apps
+  # Always `latest-mac.yml` and `latest-linux.yml`. Without this, electron-builder names the file
+  # after the version's pre-release part (`test-mac.yml` for 0.1.0-test.8).
+  channel: latest
+  releaseType: prerelease
 mac:
   category: public.app-category.education
   # No `identity`: electron-builder takes the one in the CSC_LINK certificate.
@@ -25,6 +43,7 @@ mac:
   entitlements: build/entitlements.mac.plist
   entitlementsInherit: build/entitlements.mac.plist
   notarize: true
+  # The zip is required: macOS updates install from it, the dmg is only for the first install.
   target:
     - dmg
     - zip
@@ -36,3 +55,22 @@ linux:
   target:
     - AppImage
     - deb
+win:
+  # Never signed here: no certificate setting, and the workflow passes no signing secrets.
+  target:
+    - target: nsis
+      arch: x64
+    - target: zip
+      arch: x64
+nsis:
+  # Installed for the current user only (no administrator prompt), like the macOS app in Applications,
+  # with Start-menu and desktop shortcuts and an uninstaller in Settings > Apps. Not "one click": that
+  # mode names the install folder after the npm package (`@university-socialdesktop`), while the
+  # assisted installer uses the product name. The folder is fixed, so the wizard stays short.
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: false
+  # No updater on Windows, so no differential-update blockmap either.
+  differentialPackage: false
+  # Uninstalling keeps the student's encrypted data; "Forget my details" in the app removes it.
+  deleteAppDataOnUninstall: false

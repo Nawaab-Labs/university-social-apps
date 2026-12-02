@@ -36,6 +36,11 @@ const api: DesktopApi = {
   // Only the names of the data sets leave the page; the main process decides what they mean.
   sendRecords: (request: SendRequest) => ipcRenderer.invoke(IPC.sendRecords, { datasets: Array.isArray(request.datasets) ? request.datasets.map(String) : [] }),
   getSendHistory: () => ipcRenderer.invoke(IPC.getSendHistory),
+  // No arguments: the main process knows which release it offered.
+  checkForUpdate: () => ipcRenderer.invoke(IPC.checkForUpdate),
+  downloadUpdate: () => ipcRenderer.invoke(IPC.downloadUpdate),
+  installUpdate: () => ipcRenderer.invoke(IPC.installUpdate),
+  openUpdatePage: () => ipcRenderer.invoke(IPC.openUpdatePage),
 }
 
 contextBridge.exposeInMainWorld('desktop', api)

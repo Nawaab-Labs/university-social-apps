@@ -199,15 +199,17 @@ repository's
 They are for students who were asked to test; the app is not in any store yet,
 and a pre-release can change or break between versions. The macOS app is signed
 by Nawaab Labs and notarized by Apple (see "Signing and notarization" below);
-the Linux files are not signed. A release has a `.dmg` and `.zip` for macOS
+the Linux and Windows files are not signed. A release has a `.dmg` and `.zip` for macOS
 (`arm64` for Apple silicon, `x64` for Intel), an AppImage and a `.deb` for Linux,
-and `SHA256SUMS.txt`. The release notes say how to install each file and how to
+an installer (`.exe`) and a `.zip` for Windows x64 (see [Windows](#windows)),
+`SHA256SUMS.txt`, and the update files the app reads (see [Updates](#updates)). The release notes say how to install each file and how to
 check its checksum.
 
 To cut one:
 
 1. Set `version` in `desktop/package.json` (for example `0.1.0-test.2`) and
-   commit it to `main`.
+   write what changed in `desktop/RELEASE_NOTES.md` (plain words for students: the
+   app shows it as "What is new" when it offers the update). Commit both to `main`.
 2. Tag that commit `desktop-v` plus the same version, and push the tag:
 
    ```bash
@@ -222,8 +224,8 @@ two values end up inside every published build, which is why they are not
 treated as confidential (see "Signing in and sending").
 
 The "Desktop test build" workflow checks that the tag and `package.json` agree
-and that the tagged commit is on `main` (it fails if not), runs lint, typecheck and tests, builds on one macOS
-and one Linux runner, then creates the pre-release. Allow about 15 minutes, longer while Apple notarizes. It
+and that the tagged commit is on `main` (it fails if not), runs lint, typecheck and tests, builds on one macOS,
+one Linux and one Windows runner, then creates the pre-release. Allow about 15 minutes, longer while Apple notarizes. It
 runs only on a `desktop-v*` tag push; "Run workflow" in the Actions tab builds
 everything without publishing, and keeps the files for 7 days as workflow
 artifacts.
@@ -259,16 +261,135 @@ certificate; `package:mac` signs and notarizes and needs `CSC_LINK`,
 `APPLE_API_ISSUER`. The hardened runtime and its two entitlements (the ones
 Electron's JavaScript engine needs) are in `desktop/build/entitlements.mac.plist`.
 
-Still open in DESK-10
-([Nawaab-Labs/better-university#476](https://github.com/Nawaab-Labs/better-university/issues/476),
-team only): auto-update, which will read this repository's public GitHub
-releases (no token ships inside the app), and Windows, which is deliberately
-later (an unsigned build first, then the Microsoft Store). Neither exists yet.
-The app icon is `desktop/build/icon.png`.
+Windows has no signing yet; see [Windows](#windows). The app icon is
+`desktop/build/icon.png`.
 
 Homebrew distribution is planned as DESK-13
 ([Nawaab-Labs/better-university#489](https://github.com/Nawaab-Labs/better-university/issues/489),
 team only), now that the builds are notarized. There is no cask yet.
+
+## Windows
+
+A Windows x64 build (DESK-15) is attached to each release as an **unsigned**
+NSIS installer (`Better-University-<version>-win-x64.exe`) and a zip
+(`Better-University-<version>-win-x64.zip`), with their lines in
+`SHA256SUMS.txt`. The owner decided on 2026-12-02 to ship it unsigned for now;
+whether to sign later (Azure Trusted Signing, a certificate, or the Microsoft
+Store only) is still open, so no signing secret is configured for Windows.
+
+**SmartScreen.** Because the build is not signed, Windows shows "Windows
+protected your PC" the first time you open it. Choose **More info**, then
+**Run anyway**. A browser may also say the download "isn't commonly downloaded";
+keep it. Check the SHA-256 with `Get-FileHash -Algorithm SHA256 <file>` against
+`SHA256SUMS.txt` if you want to be sure it is ours. The release notes say the
+same.
+
+- **Install.** The installer is a short wizard, for the current user only (no
+  administrator password; it installs under
+  `%LOCALAPPDATA%\Programs\Better University`), and adds Start-menu and desktop
+  shortcuts and an entry in Settings, Apps. The zip needs no install: unzip it and run
+  `Better University.exe`. Uninstalling keeps your data; **Forget my details** in
+  the app removes it (it lives in `%APPDATA%\Better University`).
+- **Chrome.** The app drives Google Chrome, found in the per-user install
+  (`%LOCALAPPDATA%`) or `Program Files` (the places Playwright looks). Microsoft
+  Edge is not used, and without Chrome the app shows its download link.
+- **Keychain.** `safeStorage` uses Windows' data protection (DPAPI), tied to your
+  Windows account, so the portal details and records are readable only when you
+  are signed in to that account. There is no prompt.
+- **Tray.** Closing the window keeps the app running in the notification area at
+  the right end of the taskbar (Windows may hide the icon behind the **^**
+  arrow). It says so once per run. Quit from the icon's menu. Opening the app
+  again brings the window back.
+- **Build.** `npm run package:win -w desktop` builds both files on a Windows
+  machine. The "Desktop test build" workflow's `build-windows` job runs the unit
+  tests on `windows-latest`, builds, checks the installer is unsigned, installs
+  it silently, starts the app for ten seconds and uninstalls it, then uploads the
+  two files. It has no environment and sees no signing secret, and it does not
+  upload `latest.yml`.
+
+What has not been checked: a real fetch from the college portal on a physical
+Windows computer, the Chrome window and tray on a real desktop, and how
+SmartScreen behaves for students. Treat the Windows build as a first test.
+
+## Updates
+
+The app updates itself from this repository's public GitHub releases (DESK-14).
+No token is involved and none ships in the app.
+
+**What the student sees.** A few seconds after start, and then once a day, the
+app asks GitHub for this repository's release list. If a newer desktop release
+exists, a card at the top of the window says so and shows the release's "What is
+new" text. If the window is hidden (the app lives in the tray), a system
+notification says so once per version. Nothing is downloaded until the student
+clicks **Download the update**, and when the download is done the app asks again
+(**Restart and update**) before it restarts. It refuses to restart while a
+fetch, a send or a sign-in is open, and an update is never installed silently
+when the app quits (`autoInstallOnAppQuit` is off). Settings has a **Check for
+updates** button. The app asks GitHub at most once every five minutes, whoever
+asked: a click inside that gap shows the last result and says so. It sends the
+release list's ETag back, so an unchanged list costs nothing, and if GitHub
+answers 403 or 429 it waits as long as GitHub asks (`Retry-After` or
+`x-ratelimit-reset`, between a minute and a day, an hour when there is no hint),
+quietly in the background, with one line in Settings. Only the main process talks to GitHub; the window can only ask
+"check", "download", "restart" and "open the download page", with no arguments.
+
+**Which releases count.** Never the same version or an older one
+(`allowDowngrade` stays off, and the app checks the number itself first). A test
+build (a version with a part like `-test.7`) is offered the next test build or a
+final release. A final build is offered final releases only, never a pre-release,
+even a higher one, so a stable build is offered nothing until a non-pre-release
+exists. Our test builds are published as GitHub pre-releases, so this
+rule is what makes them updatable. electron-updater's own GitHub provider (and
+its `allowPrerelease` and channel settings) does not fit: it expects release tags
+like `v1.2.3`, ours are `desktop-v1.2.3`, so it would skip every one. The app
+therefore reads the release list itself (`desktop/src/main/updatePolicy.ts`, with
+tests), picks the release by the rule above and points electron-updater at that
+one release's download folder. electron-updater's `allowPrerelease` is set to
+the same rule, but it is not what decides.
+
+**What is checked before an update runs.**
+
+- **macOS.** The release's `latest-mac.yml` lists the zip and its sha512, which
+  electron-updater checks after the download. It then hands the zip to
+  Squirrel.Mac, which only installs it if the new app's code signature is valid
+  and satisfies the *designated requirement of the app that is running*
+  (`SQRLCodeSignature` in Squirrel.Mac's source: the installed app's
+  requirement, checked on the update with `SecStaticCodeCheckValidity`). For our
+  Developer ID builds that requirement is Apple's certificate chain plus our
+  bundle identifier and Team ID, so a zip signed by anyone else, or unsigned, is
+  refused. This comes from reading Squirrel.Mac and electron-updater; it has not
+  yet been seen working end to end. That is the test.9 to test.10 trial, still to
+  come. A consequence: an ad-hoc build (a manual workflow run,
+  `package:mac:adhoc`) cannot be updated.
+- **Where the files come from.** Release files are served through GitHub's CDN
+  (a redirect to `objects.githubusercontent.com`), which is expected. What makes
+  a download trustworthy is not the address but the sha512 in the update file,
+  the macOS signature, and a build-time check: the release workflow fails if any
+  `url:` or `path:` in `latest-mac.yml` or `latest-linux.yml` is anything but a
+  bare file name (`desktop/scripts/check-update-files.mjs`), because
+  electron-updater would otherwise follow an absolute address there away from the
+  release.
+- **Linux AppImage.** The only check is the sha512 in `latest-linux.yml`, which
+  electron-updater fetches over HTTPS from the same release as the file and
+  compares with the download. That catches a damaged or truncated download. It is
+  not a signature: whoever can change a release's files can change both. The
+  protection is who may publish releases here (only admins can create
+  `desktop-v*` tags, and the release workflow publishes them), not cryptography.
+- **Linux `.deb`.** A `.deb` install cannot replace itself. The app still tells
+  the student a new version exists, with its notes, and opens the release page;
+  they install the new `.deb` as before.
+- **Windows.** No updater yet. The app says nothing about updates there, and
+  the release has no `latest.yml` or Windows `.blockmap`; download the new
+  installer from the release page.
+
+**What the build publishes.** electron-builder writes `latest-mac.yml`,
+`latest-linux.yml` and the `.blockmap` files (they let a download fetch only what
+changed) next to the installers (`publish` in `desktop/electron-builder.yml`,
+with `channel: latest` so the file names do not change with the version). The
+workflow uploads them to the release with the other files, and
+`SHA256SUMS.txt` lists them too. The macOS zip is required: a Mac updates from the
+zip, the dmg is only for the first install. A development run (`npm run dev`)
+never checks for updates.
 
 ## How the desktop app is put together
 
@@ -288,15 +409,18 @@ team only), now that the builds are notarized. There is no cask yet.
   offers **Save my details** to ask again (`desktop/src/main/secureStorage.ts`).
   Nothing logs them.
 - **Requests come from the main process only.** The window cannot reach the
-  network. Google and Better University are called from `desktop/src/main`
-  (`google/`, `desktop/`). The scraper calls the configured OCR endpoint with
+  network. Google, Better University and this repository's GitHub releases
+  (updates) are called from `desktop/src/main` (`google/`, `desktop/`,
+  `update*.ts`). The scraper calls the configured OCR endpoint with
   security-code images only; OCR requests never contain portal credentials,
-  cookies or academic records. No token, ID, USN or mark is logged.
+  cookies or academic records. The only addresses opened in a browser are
+  Google's sign-in page and, for a `.deb` install, a release page of this
+  repository. No token, ID, USN or mark is logged.
 - **The student is present.** `desktop/src/main/scrapeController.ts` holds the
   rules the library does not: a fetch starts only from a click while the window
   shows, the Chrome window is always visible, one fetch at a time, automatic
-  security-code recognition has a manual takeover and fallback, and nothing
-  runs on a timer.
+  security-code recognition has a manual takeover and fallback, and no fetch or
+  send runs on a timer (only the update check does, and it only looks).
 - **Scraper seam.** `desktop/src/main/scraper/` holds the library interface the
   app codes against (`types.ts`) and the plain-words message for each library
   error code (`errors.ts`). The library's own messages are never shown or

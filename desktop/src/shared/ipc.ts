@@ -31,6 +31,10 @@ export const IPC = {
   signOut: 'account:sign-out',
   sendRecords: 'send:records',
   getSendHistory: 'send:get-history',
+  checkForUpdate: 'update:check',
+  downloadUpdate: 'update:download',
+  installUpdate: 'update:install',
+  openUpdatePage: 'update:open-page',
 } as const
 
 export type ChromeStatus =
@@ -147,6 +151,34 @@ export interface SendState {
 
 export type KeychainState = 'ready' | 'refused' | 'unavailable'
 
+/**
+ * Updates (DESK-14). The app looks for a newer version on start and once a day, shows what is new,
+ * and downloads or installs only after the student clicks.
+ */
+export type UpdateState =
+  /** No updates here: a development run, or a system the app cannot update yet. */
+  | { phase: 'off' }
+  | {
+      phase: 'idle'
+      checkedAt: string | null
+      checkFailed: boolean
+      /** GitHub asked the app to slow down: no checks until this time (ISO). */
+      pausedUntil?: string
+    }
+  | { phase: 'checking' }
+  | {
+      phase: 'available'
+      version: string
+      /** The release's "What is new" in plain text; empty when it has none. */
+      notes: string
+      /** True when the app cannot replace itself (a .deb install): the student gets the release page instead. */
+      manual: boolean
+      /** Set when a download failed, so the student can try again. */
+      error?: string
+    }
+  | { phase: 'downloading'; version: string; percent: number }
+  | { phase: 'ready'; version: string }
+
 export interface AppState {
   appVersion: string
   platform: string
@@ -167,6 +199,7 @@ export interface AppState {
   settings: AppSettings
   account: AccountState
   send: SendState
+  update: UpdateState
 }
 
 export type ActionResult<T extends object = object> =
@@ -203,6 +236,9 @@ export type ActionError =
   | 'data_too_old'
   | 'too_large'
   | 'refused'
+  // Updates (DESK-14)
+  | 'no_update'
+  | 'update_busy'
 
 export interface SmokeTestInfo {
   chromeVersion: string
@@ -303,4 +339,9 @@ export interface DesktopApi {
   signOut(): Promise<ActionResult<{ serverNotified: boolean }>>
   sendRecords(request: SendRequest): Promise<ActionResult<{ outcome: SendOutcome }>>
   getSendHistory(): Promise<SendHistoryEntry[]>
+  /** `note` is set when the app reused a check made a moment ago instead of asking again. */
+  checkForUpdate(): Promise<ActionResult<{ note?: string }>>
+  downloadUpdate(): Promise<ActionResult>
+  installUpdate(): Promise<ActionResult>
+  openUpdatePage(): Promise<ActionResult>
 }
