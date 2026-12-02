@@ -2,6 +2,7 @@ import type { Logger } from 'electron-updater'
 import type { ActionError, ActionResult, UpdateState } from '../shared/ipc'
 import {
   RELEASES_API_URL,
+  rateLimitWaitMs,
   confirmsPick,
   downloadFolderUrl,
   hasPrereleasePart,
@@ -48,6 +49,8 @@ export interface UpdateControllerOptions {
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000
+/** The least time between two checks that ask the network, whoever asked (a click, the daily timer). */
+const MIN_GAP_MS = 5 * 60 * 1000
 /** A short wait after start, so the window and the keychain prompt come first. */
 const FIRST_CHECK_DELAY_MS = 8000
 
@@ -57,8 +60,22 @@ function fail(error: ActionError, message: string): Failure {
   return { ok: false, error, message }
 }
 
+const RECENT = 'You checked a moment ago, so this shows that result.'
+const RECENT_FAILED = 'The last check did not work a moment ago. Wait a few minutes, then try again.'
 const CHECK_FAILED = 'Could not check for updates. Check your internet connection and try again later.'
 const DOWNLOAD_FAILED = 'The update could not be downloaded. Check your internet connection and try again.'
+
+/** GitHub said to slow down (403 or 429). */
+class RateLimited extends Error {
+  constructor(readonly until: number) {
+    super('rate limited')
+    this.name = 'RateLimited'
+  }
+}
+
+function pausedMessage(until: number): string {
+  return `GitHub asked the app to slow down, so update checks wait until ${new Date(until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.`
+}
 
 export class UpdateController {
   private current: UpdateState
@@ -67,6 +84,13 @@ export class UpdateController {
   private timers: NodeJS.Timeout[] = []
   private notified = new Set<string>()
   private lastPercent = -1
+  /** When the last check that asked the network began (ms), and whether it worked. */
+  private lastAttemptAt: number | null = null
+  private lastAttemptOk = false
+  /** The release list as GitHub last sent it, and its ETag, so a 304 can reuse it. */
+  private cached: { etag: string; releases: ReleaseInfo[] } | null = null
+  /** Until when (ms) GitHub asked us to stay away. */
+  private pausedUntil: number | null = null
 
   constructor(private readonly options: UpdateControllerOptions) {
     this.current = options.mode === 'off' ? { phase: 'off' } : { phase: 'idle', checkedAt: null, checkFailed: false }
@@ -113,16 +137,29 @@ export class UpdateController {
     this.timers = []
   }
 
-  async check(options: { background?: boolean } = {}): Promise<ActionResult> {
+  async check(options: { background?: boolean } = {}): Promise<ActionResult<{ note?: string }>> {
     if (this.options.mode === 'off') return fail('failed', 'Updates are not available in this version of the app.')
     // Never disturb a download in progress or one waiting for the restart.
     if (this.current.phase === 'checking' || this.current.phase === 'downloading' || this.current.phase === 'ready') return { ok: true }
+    const nowMs = this.now().getTime()
+    if (this.pausedUntil !== null) {
+      // Quiet in the background; a click gets one plain line (Settings shows it too).
+      if (nowMs < this.pausedUntil) return options.background ? { ok: true } : fail('rate_limited', pausedMessage(this.pausedUntil))
+      this.pausedUntil = null
+    }
+    if (this.lastAttemptAt !== null && nowMs - this.lastAttemptAt < MIN_GAP_MS) {
+      if (options.background) return { ok: true }
+      return this.lastAttemptOk ? { ok: true, note: RECENT } : fail('network', RECENT_FAILED)
+    }
+    this.lastAttemptAt = nowMs
+    this.lastAttemptOk = false
     const before = this.current
     this.current = { phase: 'checking' }
     this.options.onChange()
     try {
       const picked = await this.findRelease()
-      this.checkedAt = (this.options.now ?? (() => new Date()))()
+      this.checkedAt = this.now()
+      this.lastAttemptOk = true
       if (picked === null) {
         this.offered = null
         this.current = { phase: 'idle', checkedAt: this.checkedAt.toISOString(), checkFailed: false }
@@ -138,9 +175,20 @@ export class UpdateController {
       return { ok: true }
     } catch (error) {
       console.error('update check failed:', errorCode(error))
+      const limited = error instanceof RateLimited ? error : null
+      if (limited) this.pausedUntil = limited.until
       // A failed check must not take back an offer the student already saw.
-      this.current = before.phase === 'available' ? before : { phase: 'idle', checkedAt: this.checkedAt?.toISOString() ?? null, checkFailed: true }
+      this.current =
+        before.phase === 'available'
+          ? before
+          : {
+              phase: 'idle',
+              checkedAt: this.checkedAt?.toISOString() ?? null,
+              checkFailed: limited === null,
+              ...(limited ? { pausedUntil: new Date(limited.until).toISOString() } : {}),
+            }
       this.options.onChange()
+      if (limited) return options.background ? { ok: true } : fail('rate_limited', pausedMessage(limited.until))
       return fail('network', CHECK_FAILED)
     }
   }
@@ -176,10 +224,29 @@ export class UpdateController {
     return { ok: true }
   }
 
-  private async findRelease(): Promise<ReleaseInfo | null> {
-    const response = await this.options.fetch(RELEASES_API_URL, { headers: { Accept: 'application/vnd.github+json' } })
+  private now(): Date {
+    return (this.options.now ?? (() => new Date()))()
+  }
+
+  /** The release list: from GitHub, or the copy from last time when GitHub answers 304 to our ETag. */
+  private async listReleases(): Promise<ReleaseInfo[]> {
+    const headers: Record<string, string> = { Accept: 'application/vnd.github+json' }
+    if (this.cached) headers['If-None-Match'] = this.cached.etag
+    const response = await this.options.fetch(RELEASES_API_URL, { headers })
+    if (response.status === 304 && this.cached) return this.cached.releases
+    if (response.status === 403 || response.status === 429) {
+      const wait = rateLimitWaitMs(response.headers.get('retry-after'), response.headers.get('x-ratelimit-reset'), this.now().getTime())
+      throw new RateLimited(this.now().getTime() + wait)
+    }
     if (!response.ok) throw new Error(`releases list answered ${response.status}`)
-    const picked = pickRelease(this.options.currentVersion, parseReleases(await response.json()))
+    const releases = parseReleases(await response.json())
+    const etag = response.headers.get('etag')
+    this.cached = etag ? { etag, releases } : null
+    return releases
+  }
+
+  private async findRelease(): Promise<ReleaseInfo | null> {
+    const picked = pickRelease(this.options.currentVersion, await this.listReleases())
     if (picked === null || this.options.mode === 'manual') return picked
     // Point electron-updater at that one release, and let it read the release's own update file. It must agree.
     this.options.updater.setFeedURL({ provider: 'generic', url: downloadFolderUrl(picked.tag) })

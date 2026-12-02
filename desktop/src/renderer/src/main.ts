@@ -550,11 +550,13 @@ function updateSettingsRow(state: AppState): HTMLElement {
           ? `Downloading version ${update.version}… ${update.percent}%`
           : update.phase === 'ready'
             ? `Version ${update.version} is downloaded and waits for a restart.`
-            : update.checkFailed
-              ? `Could not check for updates just now.${update.checkedAt ? ` Last checked ${time(update.checkedAt)}.` : ''}`
-              : update.checkedAt
-                ? `Up to date. Checked ${time(update.checkedAt)}.`
-                : 'Not checked yet.'
+            : update.pausedUntil && Date.parse(update.pausedUntil) > Date.now()
+              ? `GitHub asked the app to slow down, so update checks wait until ${new Date(update.pausedUntil).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.`
+              : update.checkFailed
+                ? `Could not check for updates just now.${update.checkedAt ? ` Last checked ${time(update.checkedAt)}.` : ''}`
+                : update.checkedAt
+                  ? `Up to date. Checked ${time(update.checkedAt)}.`
+                  : 'Not checked yet.'
   return h(
     'div',
     { class: 'row spaced' },
@@ -581,6 +583,7 @@ function updateSettingsRow(state: AppState): HTMLElement {
                 onclick: async () => {
                   const result = await api.checkForUpdate()
                   if (!result.ok) say(result.message, true)
+                  else if (result.note) say(result.note)
                 },
               },
               'Check for updates',

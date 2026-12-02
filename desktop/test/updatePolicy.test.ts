@@ -4,6 +4,7 @@ import {
   downloadFolderUrl,
   parseReleases,
   pickRelease,
+  rateLimitWaitMs,
   releasePageUrl,
   updateMode,
   versionFromTag,
@@ -130,5 +131,23 @@ describe('updateMode', () => {
     expect(updateMode({ packaged: true, platform: 'linux', appImage: undefined })).toBe('manual')
     expect(updateMode({ packaged: true, platform: 'win32', appImage: undefined })).toBe('off')
     expect(updateMode({ packaged: false, platform: 'darwin', appImage: undefined })).toBe('off')
+  })
+})
+
+describe('rateLimitWaitMs', () => {
+  const NOW_MS = Date.parse('2026-12-03T10:00:00Z')
+  it('reads Retry-After in seconds or as a date, then x-ratelimit-reset, then falls back to an hour', () => {
+    expect(rateLimitWaitMs('120', null, NOW_MS)).toBe(120_000)
+    expect(rateLimitWaitMs('Thu, 03 Dec 2026 10:10:00 GMT', null, NOW_MS)).toBe(600_000)
+    expect(rateLimitWaitMs(null, String(NOW_MS / 1000 + 900), NOW_MS)).toBe(900_000)
+    expect(rateLimitWaitMs('300', String(NOW_MS / 1000 + 900), NOW_MS)).toBe(300_000)
+    expect(rateLimitWaitMs(null, null, NOW_MS)).toBe(3_600_000)
+    expect(rateLimitWaitMs('soon', 'later', NOW_MS)).toBe(3_600_000)
+  })
+  it('stays between a minute and a day', () => {
+    expect(rateLimitWaitMs('0', null, NOW_MS)).toBe(60_000)
+    expect(rateLimitWaitMs('-50', null, NOW_MS)).toBe(60_000)
+    expect(rateLimitWaitMs(null, String(NOW_MS / 1000 - 500), NOW_MS)).toBe(60_000)
+    expect(rateLimitWaitMs('99999999', null, NOW_MS)).toBe(86_400_000)
   })
 })

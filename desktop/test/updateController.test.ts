@@ -3,6 +3,7 @@ import { UpdateController, type UpdateControllerOptions } from '../src/main/upda
 import { fakeUpdater, jsonResponse, releaseList } from './updateHelpers'
 
 const NOW = new Date('2026-12-03T10:00:00Z')
+const MINUTE = 60_000
 
 function build(options: Partial<UpdateControllerOptions> & { releases?: unknown; version?: string; updaterVersion?: string } = {}) {
   const fake = fakeUpdater(options.updaterVersion ?? '0.1.0-test.9')
@@ -18,7 +19,6 @@ function build(options: Partial<UpdateControllerOptions> & { releases?: unknown;
     busy,
     onChange,
     notifyAvailable,
-    now: () => NOW,
     ...(options.mode ? { mode: options.mode } : {}),
   })
   return { ...fake, controller, fetch, onChange, busy, notifyAvailable }
@@ -26,6 +26,9 @@ function build(options: Partial<UpdateControllerOptions> & { releases?: unknown;
 
 describe('UpdateController', () => {
   beforeEach(() => {
+    // The clock is fake in every test, so the gap between checks can be crossed on purpose.
+    vi.useFakeTimers()
+    vi.setSystemTime(NOW)
     vi.spyOn(console, 'error').mockImplementation(() => undefined)
   })
   afterEach(() => {
@@ -51,7 +54,6 @@ describe('UpdateController', () => {
       const t = build({ mode: 'off' })
       expect(t.controller.state).toEqual({ phase: 'off' })
       expect((await t.controller.check()).ok).toBe(false)
-      vi.useFakeTimers()
       t.controller.start()
       await vi.advanceTimersByTimeAsync(3 * 24 * 60 * 60 * 1000)
       expect(t.fetch).not.toHaveBeenCalled()
@@ -95,6 +97,7 @@ describe('UpdateController', () => {
       const u = build()
       await u.controller.check()
       const offer = u.controller.state
+      await vi.advanceTimersByTimeAsync(6 * MINUTE)
       u.fetch.mockRejectedValueOnce(new Error('offline'))
       expect((await u.controller.check()).ok).toBe(false)
       expect(u.controller.state).toEqual(offer)
@@ -141,7 +144,6 @@ describe('UpdateController', () => {
 
   describe('schedule', () => {
     it('checks shortly after start and then once a day, and stops when asked', async () => {
-      vi.useFakeTimers()
       const t = build({ releases: [] })
       t.controller.start()
       t.controller.start()
@@ -158,15 +160,124 @@ describe('UpdateController', () => {
     })
 
     it('tells the student once per version when a background check finds one, not for a click on Check', async () => {
-      vi.useFakeTimers()
       const t = build()
       await t.controller.check()
       expect(t.notifyAvailable).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(6 * MINUTE)
       t.controller.start()
       await vi.advanceTimersByTimeAsync(9_000)
       expect(t.notifyAvailable).toHaveBeenCalledExactlyOnceWith('0.1.0-test.9')
       await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000)
       expect(t.notifyAvailable).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  describe('not asking too often', () => {
+    it('reuses the last result for a click within five minutes, says so, and asks the network again after that', async () => {
+      const t = build()
+      await t.controller.check()
+      const offer = t.controller.state
+      await vi.advanceTimersByTimeAsync(4 * MINUTE)
+      expect(await t.controller.check()).toEqual({ ok: true, note: expect.stringContaining('a moment ago') })
+      expect(t.controller.state).toEqual(offer)
+      expect(t.fetch).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(2 * MINUTE)
+      expect(await t.controller.check()).toEqual({ ok: true })
+      expect(t.fetch).toHaveBeenCalledTimes(2)
+    })
+
+    it('lets the background check skip quietly inside the gap', async () => {
+      const t = build()
+      await t.controller.check()
+      expect(await t.controller.check({ background: true })).toEqual({ ok: true })
+      expect(t.fetch).toHaveBeenCalledTimes(1)
+    })
+
+    it('does not retry a failed check at once, and tells the student to wait', async () => {
+      const failing = vi.fn(async () => jsonResponse({}, 500))
+      const t = build({ fetch: failing })
+      await t.controller.check()
+      const again = await t.controller.check()
+      expect(again).toMatchObject({ ok: false, error: 'network', message: expect.stringContaining('Wait a few minutes') })
+      expect(failing).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  describe('the releases list and its ETag', () => {
+    it('sends the stored ETag, and reuses the list when GitHub answers 304', async () => {
+      const list = releaseList({ tag: 'desktop-v0.1.0-test.9' })
+      const fetch = vi
+        .fn<UpdateControllerOptions['fetch']>()
+        .mockResolvedValueOnce(new Response(JSON.stringify(list), { status: 200, headers: { etag: 'W/"abc"' } }))
+        .mockResolvedValueOnce(new Response(null, { status: 304 }))
+      const t = build({ fetch })
+      await t.controller.check()
+      expect(fetch.mock.calls[0]![1].headers).not.toHaveProperty('If-None-Match')
+      await vi.advanceTimersByTimeAsync(6 * MINUTE)
+      // Not offered yet the second time, so the picked release comes from the saved list.
+      const second = await t.controller.check()
+      expect(second).toEqual({ ok: true })
+      expect(fetch.mock.calls[1]![1].headers).toMatchObject({ 'If-None-Match': 'W/"abc"' })
+      expect(t.controller.state).toMatchObject({ phase: 'available', version: '0.1.0-test.9' })
+    })
+
+    it('takes the new list when the ETag no longer matches, and keeps no ETag when GitHub sends none', async () => {
+      const fetch = vi
+        .fn<UpdateControllerOptions['fetch']>()
+        .mockResolvedValueOnce(new Response(JSON.stringify(releaseList({ tag: 'desktop-v0.1.0-test.8' })), { status: 200, headers: { etag: '"one"' } }))
+        .mockResolvedValueOnce(new Response(JSON.stringify(releaseList({ tag: 'desktop-v0.1.0-test.9' })), { status: 200 }))
+        .mockResolvedValueOnce(new Response(JSON.stringify(releaseList({ tag: 'desktop-v0.1.0-test.9' })), { status: 200 }))
+      const t = build({ fetch })
+      await t.controller.check()
+      expect(t.controller.state.phase).toBe('idle')
+      await vi.advanceTimersByTimeAsync(6 * MINUTE)
+      await t.controller.check()
+      expect(fetch.mock.calls[1]![1].headers).toMatchObject({ 'If-None-Match': '"one"' })
+      expect(t.controller.state).toMatchObject({ phase: 'available' })
+      await vi.advanceTimersByTimeAsync(6 * MINUTE)
+      await t.controller.check()
+      expect(fetch.mock.calls[2]![1].headers).not.toHaveProperty('If-None-Match')
+    })
+  })
+
+  describe('when GitHub says slow down', () => {
+    const limited = (status: number, headers: Record<string, string>) => vi.fn<UpdateControllerOptions['fetch']>(async () => new Response('{}', { status, headers }))
+
+    it('honours Retry-After: quiet in the background, one plain line for a click, and no requests until then', async () => {
+      const fetch = limited(429, { 'retry-after': '1800' })
+      const t = build({ fetch })
+      expect(await t.controller.check({ background: true })).toEqual({ ok: true })
+      expect(t.controller.state).toMatchObject({ phase: 'idle', checkFailed: false, pausedUntil: new Date(NOW.getTime() + 30 * MINUTE).toISOString() })
+      await vi.advanceTimersByTimeAsync(10 * MINUTE)
+      expect(await t.controller.check({ background: true })).toEqual({ ok: true })
+      expect(await t.controller.check()).toMatchObject({ ok: false, error: 'rate_limited', message: expect.stringContaining('slow down') })
+      expect(fetch).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(21 * MINUTE)
+      fetch.mockResolvedValueOnce(jsonResponse(releaseList({ tag: 'desktop-v0.1.0-test.9' })))
+      expect(await t.controller.check()).toEqual({ ok: true })
+      expect(fetch).toHaveBeenCalledTimes(2)
+      expect(t.controller.state).toMatchObject({ phase: 'available' })
+    })
+
+    it('uses x-ratelimit-reset on a 403, and an hour when GitHub gives no time', async () => {
+      const reset = Math.floor(NOW.getTime() / 1000) + 20 * 60
+      const t = build({ fetch: limited(403, { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(reset) }) })
+      expect(await t.controller.check()).toMatchObject({ ok: false, error: 'rate_limited' })
+      expect(t.controller.state).toMatchObject({ pausedUntil: new Date(reset * 1000).toISOString() })
+      const bare = build({ fetch: limited(403, {}) })
+      await bare.controller.check()
+      expect(bare.controller.state).toMatchObject({ pausedUntil: new Date(NOW.getTime() + 60 * MINUTE).toISOString() })
+    })
+
+    it('keeps an offer the student already saw, and still logs no more than a name', async () => {
+      const t = build()
+      await t.controller.check()
+      const offer = t.controller.state
+      await vi.advanceTimersByTimeAsync(6 * MINUTE)
+      t.fetch.mockResolvedValueOnce(new Response('{}', { status: 429, headers: { 'retry-after': '120' } }))
+      await t.controller.check({ background: true })
+      expect(t.controller.state).toEqual(offer)
+      expect(JSON.stringify((console.error as unknown as { mock: { calls: unknown[] } }).mock.calls)).toContain('RateLimited')
     })
   })
 

@@ -146,3 +146,24 @@ export function updateMode(input: { packaged: boolean; platform: string; appImag
   if (input.platform === 'linux') return input.appImage ? 'auto' : 'manual'
   return 'off'
 }
+
+const MINUTE_MS = 60_000
+const DEFAULT_WAIT_MS = 60 * MINUTE_MS
+const MAX_WAIT_MS = 24 * 60 * MINUTE_MS
+
+/**
+ * How long to leave GitHub alone after it answered 403 or 429, from its own headers: `Retry-After`
+ * (seconds, or a date) first, then `x-ratelimit-reset` (a Unix time in seconds). With neither, an hour.
+ * Never less than a minute and never more than a day, so a wrong header cannot switch updates off for good.
+ */
+export function rateLimitWaitMs(retryAfter: string | null, resetAt: string | null, nowMs: number): number {
+  let wait: number | null = null
+  if (retryAfter !== null && retryAfter.trim() !== '') {
+    const seconds = Number(retryAfter)
+    const date = Date.parse(retryAfter)
+    wait = Number.isFinite(seconds) ? seconds * 1000 : Number.isFinite(date) ? date - nowMs : null
+  }
+  if (wait === null && resetAt !== null && /^\d+$/.test(resetAt.trim())) wait = Number(resetAt) * 1000 - nowMs
+  if (wait === null || !Number.isFinite(wait)) wait = DEFAULT_WAIT_MS
+  return Math.min(Math.max(wait, MINUTE_MS), MAX_WAIT_MS)
+}

@@ -155,7 +155,13 @@ export interface SendState {
 export type UpdateState =
   /** No updates here: a development run, or a system the app cannot update yet. */
   | { phase: 'off' }
-  | { phase: 'idle'; checkedAt: string | null; checkFailed: boolean }
+  | {
+      phase: 'idle'
+      checkedAt: string | null
+      checkFailed: boolean
+      /** GitHub asked the app to slow down: no checks until this time (ISO). */
+      pausedUntil?: string
+    }
   | { phase: 'checking' }
   | {
       phase: 'available'
@@ -322,7 +328,8 @@ export interface DesktopApi {
   signOut(): Promise<ActionResult<{ serverNotified: boolean }>>
   sendRecords(request: SendRequest): Promise<ActionResult<{ outcome: SendOutcome }>>
   getSendHistory(): Promise<SendHistoryEntry[]>
-  checkForUpdate(): Promise<ActionResult>
+  /** `note` is set when the app reused a check made a moment ago instead of asking again. */
+  checkForUpdate(): Promise<ActionResult<{ note?: string }>>
   downloadUpdate(): Promise<ActionResult>
   installUpdate(): Promise<ActionResult>
   openUpdatePage(): Promise<ActionResult>

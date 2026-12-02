@@ -145,6 +145,8 @@ function main(): void {
 
       app.on('before-quit', (event) => {
         quitting = true
+        // No update check should start while the app waits for Chrome to close.
+        update.stop()
         // An open sign-in stops listening on its local address.
         if (account.signingIn) account.cancelSignIn()
         if ((chrome.running || scrapeController.running) && !chromeClosedForQuit) {
