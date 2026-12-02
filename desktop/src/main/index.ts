@@ -25,11 +25,15 @@ import { IPC } from '../shared/ipc'
 
 // Fix the name before anything reads the user-data path from it.
 app.setName('Better University')
+// Windows groups the taskbar button and shows toasts under this id. It matches `appId` in electron-builder.yml,
+// which the installer stamps on the Start-menu shortcut.
+if (process.platform === 'win32') app.setAppUserModelId('com.nawaablabs.university.desktop')
 
 let mainWindow: BrowserWindow | null = null
 let tray: Tray | null = null
 let quitting = false
 let chromeClosedForQuit = false
+let trayBalloonShown = false
 
 function showWindow(): void {
   if (!mainWindow || mainWindow.isDestroyed()) mainWindow = createMainWindow(onWindowClose)
@@ -49,6 +53,16 @@ function onWindowClose(event: Electron.Event): void {
 function hideWindow(): void {
   mainWindow?.hide()
   if (process.platform === 'darwin') app.dock?.hide()
+  // Windows keeps new tray icons in the overflow flyout, so a student who closes the window may think the
+  // app quit. Say once per run where it went.
+  if (process.platform === 'win32' && !trayBalloonShown && tray && !tray.isDestroyed()) {
+    trayBalloonShown = true
+    tray.displayBalloon({
+      iconType: 'info',
+      title: 'Better University is still running',
+      content: 'It is in the notification area. Click its icon to open it again, or choose Quit there.',
+    })
+  }
 }
 
 function main(): void {

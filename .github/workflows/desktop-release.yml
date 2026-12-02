@@ -246,10 +246,81 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  build-windows:
+    # Unsigned (DESK-15): the owner chose to ship Windows without a certificate for now, so this job runs
+    # in no environment, sees no signing secret, and SmartScreen warns the first time (the release notes
+    # say how to get past it). A GitHub-hosted Windows runner costs nothing in a public repository.
+    needs: check
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      # The check job tests on Linux; this runs the same tests where the Windows-only code (paths,
+      # file replacement, Chrome locations) actually executes.
+      - name: Unit tests on Windows
+        run: npm test
+      - name: Build the app (NSIS installer and zip, x64, unsigned)
+        run: npm run package:win -w desktop
+        env:
+          # No certificate may be picked up, and none is provided.
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+          # The Google "Desktop app" client for sign-in (DESK-09), as in the other builds.
+          GOOGLE_DESKTOP_CLIENT_ID: ${{ secrets.GOOGLE_DESKTOP_CLIENT_ID }}
+          GOOGLE_DESKTOP_CLIENT_SECRET: ${{ secrets.GOOGLE_DESKTOP_CLIENT_SECRET }}
+      - name: Both files exist, and neither is signed
+        shell: pwsh
+        run: |
+          Get-ChildItem desktop/dist | Format-Table Name, Length
+          foreach ($pattern in '*-win-x64.exe', '*-win-x64.zip') {
+            if (-not (Get-ChildItem desktop/dist -Filter $pattern)) { throw "No $pattern was built." }
+          }
+          $installer = Get-ChildItem desktop/dist -Filter '*-win-x64.exe' | Select-Object -First 1
+          $signature = Get-AuthenticodeSignature $installer.FullName
+          "Installer signature: $($signature.Status)"
+          if ($signature.Status -ne 'NotSigned') { throw "The installer is expected to be unsigned, but its signature status is $($signature.Status)." }
+      # A first look on a real Windows machine: the installer installs for the current user (silently), the installed
+      # app stays up for ten seconds (it opens its window and tray icon), and it uninstalls.
+      - name: Install, start and uninstall the app
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem desktop/dist -Filter '*-win-x64.exe' | Select-Object -First 1
+          $install = Start-Process -FilePath $installer.FullName -ArgumentList '/S' -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "The installer exited with $($install.ExitCode)." }
+          $app = Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter 'Better University.exe' | Select-Object -First 1
+          if (-not $app) { throw 'The installer did not put Better University.exe under %LOCALAPPDATA%\Programs.' }
+          "Installed at $($app.FullName)"
+          $process = Start-Process -FilePath $app.FullName -PassThru
+          Start-Sleep -Seconds 10
+          if ($process.HasExited) { throw "The app exited within 10 seconds with code $($process.ExitCode)." }
+          'The app was still running after 10 seconds.'
+          Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($app.DirectoryName) } | Stop-Process -Force
+          $uninstaller = Get-ChildItem $app.DirectoryName -Filter 'Uninstall*.exe' | Select-Object -First 1
+          if (-not $uninstaller) { throw 'There is no uninstaller next to the app.' }
+          Start-Process -FilePath $uninstaller.FullName -ArgumentList '/S' -Wait
+      # Only the installer and the zip. electron-builder also writes latest.yml for Windows, but there is
+      # no Windows updater, so it is deliberately not uploaded.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-windows
+          path: |
+            desktop/dist/*-win-x64.exe
+            desktop/dist/*-win-x64.zip
+          retention-days: 7
+          if-no-files-found: error
+
   publish:
     # Tag pushes only; a manual run, even one started on a tag, stops after the builds.
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: [build-macos, build-linux]
+    needs: [build-macos, build-linux, build-windows]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -280,9 +351,11 @@ jobs:
           # the arch spelling (x86_64, amd64, x64) per format.
           appimage=$(cd release && ls -- *.AppImage)
           deb=$(cd release && ls -- *.deb)
-          files=$(cd release && ls -- *.dmg *.zip | sed 's/^/- `/; s/$/`/')
+          files=$(cd release && ls -- *.dmg *-mac-*.zip | sed 's/^/- `/; s/$/`/')
+          winexe=$(cd release && ls -- *-win-x64.exe)
+          winzip=$(cd release && ls -- *-win-x64.zip)
           cat > notes.md <<EOF
-          **Test builds** of the Better University desktop app, version \`$version\`. The macOS app is signed by Nawaab Labs and notarized by Apple. These are early test builds: things can change or break between versions. Report problems in this repository's Issues.
+          **Test builds** of the Better University desktop app, version \`$version\`. The macOS app is signed by Nawaab Labs and notarized by Apple; the Windows build is not signed (see Windows below). These are early test builds: things can change or break between versions. Report problems in this repository's Issues.
           EOF
           # The app reads this section ("What is new") when it offers the update, so keep its heading as it is.
           {
@@ -315,13 +388,22 @@ jobs:
 
           Storing your portal details needs a desktop keyring (GNOME Keyring or KWallet); without one the app refuses to save them.
 
+          ## Windows (x64)
+
+          - **Installer:** \`$winexe\`. It installs for your user only and needs no administrator password.
+          - **Zip:** \`$winzip\`. Unzip it anywhere and run \`Better University.exe\`.
+
+          **Windows will warn you about this download.** The Windows build is not signed yet, so Windows shows "Windows protected your PC" when you open it. Click **More info**, then **Run anyway**. Your browser may also say the file "isn't commonly downloaded"; choose to keep it. If you want to be sure the file is the one we published, compare its checksum first (see below).
+
+          The app needs Google Chrome installed (Microsoft Edge does not work), and it lives in the notification area at the right end of the taskbar; click the **^** arrow if you do not see its icon. Windows keeps your portal details encrypted for your Windows account. The Windows build has had little testing on real computers, so please report problems in Issues.
+
           ## Check the download
 
-          \`SHA256SUMS.txt\` lists a SHA-256 checksum for every file. On a Mac, run \`shasum -a 256 <the file you downloaded>\` and compare.
+          \`SHA256SUMS.txt\` lists a SHA-256 checksum for every file. On a Mac, run \`shasum -a 256 <the file you downloaded>\` and compare. On Windows, run \`Get-FileHash -Algorithm SHA256 <the file you downloaded>\` in PowerShell.
 
           ## Updates
 
-          The app looks for a newer version when it starts and once a day, shows what is new, and downloads and installs it only after you agree. The \`latest-mac.yml\`, \`latest-linux.yml\` and \`.blockmap\` files in this release are what it reads; you do not need them. A \`.deb\` install cannot update itself: download the new \`.deb\` from here.
+          The app looks for a newer version when it starts and once a day, shows what is new, and downloads and installs it only after you agree. The \`latest-mac.yml\`, \`latest-linux.yml\` and \`.blockmap\` files in this release are what it reads; you do not need them. A \`.deb\` install cannot update itself: download the new \`.deb\` from here. Windows does not update itself yet: download the new installer from here.
           EOF
       - name: Create the pre-release
         run: |

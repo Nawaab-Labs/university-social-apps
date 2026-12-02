@@ -1,5 +1,6 @@
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
+import { replaceFile } from './fsAtomic'
 import { PUSHABLE_DATASETS, isPushableDataset, type PushableDataset } from '../shared/datasets'
 import { DEFAULT_OCR_ENDPOINT, normalizeOcrEndpoint, type AppSettings, type OcrSettings } from '../shared/ipc'
 
@@ -60,7 +61,7 @@ export class SettingsStore {
       await mkdir(dirname(this.filePath), { recursive: true })
       const temp = `${this.filePath}.tmp`
       await writeFile(temp, JSON.stringify(next), { mode: 0o600 })
-      await rename(temp, this.filePath)
+      await replaceFile(temp, this.filePath)
       this.current = next
     })
     // Each caller sees its own write failure. A later change can still retry.

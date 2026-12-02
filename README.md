@@ -191,8 +191,9 @@ repository's
 They are for students who were asked to test; the app is not in any store yet,
 and a pre-release can change or break between versions. The macOS app is signed
 by Nawaab Labs and notarized by Apple (see "Signing and notarization" below);
-the Linux files are not signed. A release has a `.dmg` and `.zip` for macOS
+the Linux and Windows files are not signed. A release has a `.dmg` and `.zip` for macOS
 (`arm64` for Apple silicon, `x64` for Intel), an AppImage and a `.deb` for Linux,
+an installer (`.exe`) and a `.zip` for Windows x64 (see [Windows](#windows)),
 `SHA256SUMS.txt`, and the update files the app reads (see [Updates](#updates)). The release notes say how to install each file and how to
 check its checksum.
 
@@ -215,8 +216,8 @@ two values end up inside every published build, which is why they are not
 treated as confidential (see "Signing in and sending").
 
 The "Desktop test build" workflow checks that the tag and `package.json` agree
-and that the tagged commit is on `main` (it fails if not), runs lint, typecheck and tests, builds on one macOS
-and one Linux runner, then creates the pre-release. Allow about 15 minutes, longer while Apple notarizes. It
+and that the tagged commit is on `main` (it fails if not), runs lint, typecheck and tests, builds on one macOS,
+one Linux and one Windows runner, then creates the pre-release. Allow about 15 minutes, longer while Apple notarizes. It
 runs only on a `desktop-v*` tag push; "Run workflow" in the Actions tab builds
 everything without publishing, and keeps the files for 7 days as workflow
 artifacts.
@@ -252,8 +253,8 @@ certificate; `package:mac` signs and notarizes and needs `CSC_LINK`,
 `APPLE_API_ISSUER`. The hardened runtime and its two entitlements (the ones
 Electron's JavaScript engine needs) are in `desktop/build/entitlements.mac.plist`.
 
-Windows is deliberately later (an unsigned build first, then the Microsoft
-Store; DESK-15). The app icon is `desktop/build/icon.png`.
+Windows has no signing yet; see [Windows](#windows). The app icon is
+`desktop/build/icon.png`.
 
 ### Install with Homebrew
 
@@ -292,6 +293,49 @@ rotate it, generate a new key with `ssh-keygen -t ed25519`, replace the deploy
 key in the tap's settings with the new public half, set the new private half
 with `gh secret set HOMEBREW_TAP_DEPLOY_KEY --env homebrew-tap -R Nawaab-Labs/university-social-apps`,
 and delete the local copy of the key. No personal access token is involved.
+
+## Windows
+
+A Windows x64 build (DESK-15) is attached to each release as an **unsigned**
+NSIS installer (`Better-University-<version>-win-x64.exe`) and a zip
+(`Better-University-<version>-win-x64.zip`), with their lines in
+`SHA256SUMS.txt`. The owner decided on 2026-12-02 to ship it unsigned for now;
+whether to sign later (Azure Trusted Signing, a certificate, or the Microsoft
+Store only) is still open, so no signing secret is configured for Windows.
+
+**SmartScreen.** Because the build is not signed, Windows shows "Windows
+protected your PC" the first time you open it. Choose **More info**, then
+**Run anyway**. A browser may also say the download "isn't commonly downloaded";
+keep it. Check the SHA-256 with `Get-FileHash -Algorithm SHA256 <file>` against
+`SHA256SUMS.txt` if you want to be sure it is ours. The release notes say the
+same.
+
+- **Install.** The installer is a short wizard, for the current user only (no
+  administrator password; it installs under
+  `%LOCALAPPDATA%\Programs\Better University`), and adds Start-menu and desktop
+  shortcuts and an entry in Settings, Apps. The zip needs no install: unzip it and run
+  `Better University.exe`. Uninstalling keeps your data; **Forget my details** in
+  the app removes it (it lives in `%APPDATA%\Better University`).
+- **Chrome.** The app drives Google Chrome, found in the per-user install
+  (`%LOCALAPPDATA%`) or `Program Files` (the places Playwright looks). Microsoft
+  Edge is not used, and without Chrome the app shows its download link.
+- **Keychain.** `safeStorage` uses Windows' data protection (DPAPI), tied to your
+  Windows account, so the portal details and records are readable only when you
+  are signed in to that account. There is no prompt.
+- **Tray.** Closing the window keeps the app running in the notification area at
+  the right end of the taskbar (Windows may hide the icon behind the **^**
+  arrow). It says so once per run. Quit from the icon's menu. Opening the app
+  again brings the window back.
+- **Build.** `npm run package:win -w desktop` builds both files on a Windows
+  machine. The "Desktop test build" workflow's `build-windows` job runs the unit
+  tests on `windows-latest`, builds, checks the installer is unsigned, installs
+  it silently, starts the app for ten seconds and uninstalls it, then uploads the
+  two files. It has no environment and sees no signing secret, and it does not
+  upload `latest.yml`.
+
+What has not been checked: a real fetch from the college portal on a physical
+Windows computer, the Chrome window and tray on a real desktop, and how
+SmartScreen behaves for students. Treat the Windows build as a first test.
 
 ## Updates
 
@@ -360,7 +404,9 @@ the same rule, but it is not what decides.
 - **Linux `.deb`.** A `.deb` install cannot replace itself. The app still tells
   the student a new version exists, with its notes, and opens the release page;
   they install the new `.deb` as before.
-- **Windows.** Not supported yet (DESK-15).
+- **Windows.** No updater yet. The app says nothing about updates there, and
+  the release has no `latest.yml` or Windows `.blockmap`; download the new
+  installer from the release page.
 
 **What the build publishes.** electron-builder writes `latest-mac.yml`,
 `latest-linux.yml` and the `.blockmap` files (they let a download fetch only what
