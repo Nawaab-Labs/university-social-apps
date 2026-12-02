@@ -71,4 +71,3 @@ export const sign = async (options, packager) => {
     ignore: (file) => (file.startsWith(root + path.sep) && !native.has(file)) || ignored.some((rule) => typeof rule === 'function' ? rule(file) : new RegExp(rule).test(file)),
   })
 }
-
