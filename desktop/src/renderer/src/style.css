@@ -160,6 +160,10 @@ code {
   word-break: break-all;
 }
 
+.notes {
+  white-space: pre-wrap;
+}
+
 .message {
   margin-top: 10px;
   min-height: 1.4em;

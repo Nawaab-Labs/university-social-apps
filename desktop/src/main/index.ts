@@ -1,4 +1,5 @@
-import { app, BrowserWindow, safeStorage, shell, type Tray } from 'electron'
+import { app, BrowserWindow, Notification, safeStorage, shell, type Tray } from 'electron'
+import { autoUpdater } from 'electron-updater'
 import { join } from 'node:path'
 import { findChrome } from './chrome'
 import { ChromeSession } from './chromeSession'
@@ -17,6 +18,8 @@ import { LIBRARY_VERSION } from './scraper/version'
 import { createSafeStorageCipher } from './secureStorage'
 import { SettingsStore } from './settings'
 import { createTray } from './tray'
+import { UpdateController } from './updateController'
+import { updateMode } from './updatePolicy'
 import { createMainWindow, lockDownSession } from './window'
 import { IPC } from '../shared/ipc'
 
@@ -119,7 +122,24 @@ function main(): void {
         scrapeRunning: () => scrapeController.running,
         onChange: broadcast,
       })
-      const deps = { appVersion: app.getVersion(), cipher, vault, store, chrome, scrape: scrapeController, settings, diagnosticsDir, account, push, history }
+      // Looks for a newer release on start and once a day; downloads and restarts only when the student clicks (DESK-14).
+      const update = new UpdateController({
+        mode: updateMode({ packaged: app.isPackaged, platform: process.platform, appImage: process.env.APPIMAGE }),
+        currentVersion: app.getVersion(),
+        updater: autoUpdater,
+        fetch: request,
+        // Restarting would cut off a fetch, a send, an open sign-in or the test Chrome.
+        busy: () => scrapeController.running || push.sending || account.signingIn || chrome.running,
+        onChange: broadcast,
+        // The app mostly sits in the tray: say so when a background check finds a new version and the window is hidden.
+        notifyAvailable: (version) => {
+          if (isWindowVisible() || !Notification.isSupported()) return
+          const notification = new Notification({ title: 'Better University', body: `Version ${version} is available. Open the app to see what is new.` })
+          notification.on('click', showWindow)
+          notification.show()
+        },
+      })
+      const deps = { appVersion: app.getVersion(), cipher, vault, store, chrome, scrape: scrapeController, settings, diagnosticsDir, account, push, history, update }
       registerIpc(deps, broadcast, () => mainWindow)
 
       app.on('before-quit', (event) => {
@@ -138,6 +158,7 @@ function main(): void {
 
       tray = createTray({ open: showWindow, quit: () => app.quit() })
       showWindow()
+      update.start()
       app.on('activate', showWindow)
     })
     .catch((error: unknown) => {
