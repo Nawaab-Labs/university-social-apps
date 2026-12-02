@@ -255,9 +255,43 @@ Electron's JavaScript engine needs) are in `desktop/build/entitlements.mac.plist
 Windows is deliberately later (an unsigned build first, then the Microsoft
 Store; DESK-15). The app icon is `desktop/build/icon.png`.
 
-Homebrew distribution is planned as DESK-13
-([Nawaab-Labs/better-university#489](https://github.com/Nawaab-Labs/better-university/issues/489),
-team only), now that the builds are notarized. There is no cask yet.
+### Install with Homebrew
+
+The same notarized macOS builds can be installed with
+[Homebrew](https://brew.sh) from the Nawaab Labs tap
+([`Nawaab-Labs/homebrew-tap`](https://github.com/Nawaab-Labs/homebrew-tap),
+DESK-13):
+
+```bash
+brew install --cask nawaab-labs/tap/better-university
+```
+
+Homebrew picks the `.dmg` that matches your Mac (Apple silicon or Intel), checks
+its SHA-256 against the one recorded in the cask, and puts
+`Better University.app` in `/Applications`. It needs macOS 13 or newer. If your
+Homebrew says the tap is not trusted, it prints the `brew trust` command to run
+once. Update with `brew upgrade --cask nawaab-labs/tap/better-university`.
+`brew uninstall --cask nawaab-labs/tap/better-university` removes the app; add
+`--zap` to also delete its saved portal details, records and sign-in on this
+computer. The cask follows the newest `desktop-v*` release, so while the builds
+are test builds it installs a pre-release.
+
+**How the cask stays current.** `.github/workflows/homebrew-cask.yml` runs when
+"Desktop test build" finishes successfully on a `desktop-v*` tag. It reads that
+release's `SHA256SUMS.txt`, checks both `.dmg` checksums against the digests
+GitHub recorded for the uploaded files, rewrites the version and the two
+checksums in `Casks/better-university.rb` and pushes the change to the tap's
+`main` branch. It does nothing when the cask already has those values, and it
+ignores a release that is not the newest `desktop-v*` one, so re-running an old
+build cannot move the cask back. Nobody edits the cask by hand.
+
+The push uses an SSH deploy key with write access to the tap repository only.
+The private half is the `HOMEBREW_TAP_DEPLOY_KEY` secret of the `homebrew-tap`
+environment (Settings, Environments), which only the `main` branch may use. To
+rotate it, generate a new key with `ssh-keygen -t ed25519`, replace the deploy
+key in the tap's settings with the new public half, set the new private half
+with `gh secret set HOMEBREW_TAP_DEPLOY_KEY --env homebrew-tap -R Nawaab-Labs/university-social-apps`,
+and delete the local copy of the key. No personal access token is involved.
 
 ## Updates
 
