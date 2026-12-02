@@ -1,0 +1,154 @@
+name: Homebrew cask
+
+# DESK-13. When the "Desktop test build" workflow publishes a release, copy its
+# version and the SHA-256 of the two macOS .dmg files into the Homebrew cask at
+# Nawaab-Labs/homebrew-tap, so `brew install --cask nawaab-labs/tap/better-university`
+# gets the new build. It lives in its own file so the release workflow does not
+# change.
+#
+# The push to the tap uses an SSH deploy key that can write to that one
+# repository and nothing else. The private half is the secret
+# HOMEBREW_TAP_DEPLOY_KEY of the "homebrew-tap" environment, which only the
+# main branch may use. A workflow_run job always runs the copy of this file on
+# the default branch, so no pull request or other branch can reach the secret.
+on:
+  workflow_run:
+    workflows: ["Desktop test build"]
+    types: [completed]
+
+# The only thing this token does is read this repository's releases. Writing to
+# the tap goes through the deploy key.
+permissions:
+  contents: read
+
+# One cask update at a time, in the order releases finish.
+concurrency:
+  group: homebrew-cask
+  cancel-in-progress: false
+
+jobs:
+  update-cask:
+    # A real tag build that succeeded: not a manual run of the release workflow
+    # (it publishes nothing) and not a run from a fork.
+    if: >-
+      github.event.workflow_run.conclusion == 'success'
+      && github.event.workflow_run.event == 'push'
+      && github.event.workflow_run.head_repository.full_name == github.repository
+      && startsWith(github.event.workflow_run.head_branch, 'desktop-v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: homebrew-tap
+    env:
+      TAP_REPO: Nawaab-Labs/homebrew-tap
+      TAG: ${{ github.event.workflow_run.head_branch }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: The tag must be a desktop release version
+        run: |
+          # The tag name comes from an event, so check its shape before it
+          # reaches a file name or a command.
+          if ! printf '%s' "$TAG" | grep -Eq '^desktop-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
+            echo "::error::'$TAG' is not a desktop release tag."
+            exit 1
+          fi
+          echo "VERSION=${TAG#desktop-v}" >> "$GITHUB_ENV"
+
+      - name: Only the newest desktop release may change the cask
+        # Re-running an old release's workflow must not move the cask back.
+        id: newest
+        run: |
+          newest=$(gh release list --limit 50 --json tagName,createdAt \
+            --jq '[.[] | select(.tagName | startswith("desktop-v"))] | sort_by(.createdAt) | last | .tagName')
+          if [ "$newest" != "$TAG" ]; then
+            echo "::notice::$TAG is not the newest desktop release ($newest is), so the cask is left alone."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Read the checksums of the release
+        if: steps.newest.outputs.skip != 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/release"
+          gh release download "$TAG" --pattern SHA256SUMS.txt --dir "$RUNNER_TEMP/release"
+          sums="$RUNNER_TEMP/release/SHA256SUMS.txt"
+          for arch in arm64 x64; do
+            name="Better-University-${VERSION}-mac-${arch}.dmg"
+            sum=$(awk -v n="$name" '$2 == n { print $1 }' "$sums")
+            if ! printf '%s' "$sum" | grep -Eq '^[0-9a-f]{64}$'; then
+              echo "::error::SHA256SUMS.txt has no valid checksum for $name."
+              exit 1
+            fi
+            # GitHub also records a digest of every uploaded file. The two come
+            # from different places, so a mismatch means something is wrong.
+            digest=$(gh api "repos/$GH_REPO/releases/tags/$TAG" \
+              --jq ".assets[] | select(.name == \"$name\") | .digest")
+            if [ "$digest" != "sha256:$sum" ]; then
+              echo "::error::SHA256SUMS.txt and the release's own digest disagree for $name."
+              exit 1
+            fi
+            echo "SHA_${arch}=$sum" >> "$GITHUB_ENV"
+          done
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.newest.outputs.skip != 'true'
+        with:
+          repository: ${{ env.TAP_REPO }}
+          ref: main
+          path: tap
+          # The tap is public, so reading it needs no credentials. The push
+          # below brings its own key, and nothing is left in git's config.
+          persist-credentials: false
+
+      - name: Rewrite the version and checksums in the cask
+        if: steps.newest.outputs.skip != 'true'
+        working-directory: tap
+        run: |
+          python3 -I - Casks/better-university.rb <<'PY'
+          import os, re, sys
+
+          path = sys.argv[1]
+          text = open(path, encoding="utf-8").read()
+
+
+          def replace_once(pattern, replacement, text):
+              result, count = re.subn(pattern, lambda m: m.group(1) + replacement + m.group(2), text, flags=re.M)
+              if count != 1:
+                  sys.exit(f"::error::expected one match for {pattern!r}, found {count}")
+              return result
+
+
+          text = replace_once(r'(^  version ")[^"]+(")', os.environ["VERSION"], text)
+          text = replace_once(r'(^  on_arm do\n    sha256 ")[0-9a-f]{64}(")', os.environ["SHA_arm64"], text)
+          text = replace_once(r'(^  on_intel do\n    sha256 ")[0-9a-f]{64}(")', os.environ["SHA_x64"], text)
+          open(path, "w", encoding="utf-8").write(text)
+          PY
+
+      - name: Push the change to the tap
+        if: steps.newest.outputs.skip != 'true'
+        working-directory: tap
+        env:
+          DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+        run: |
+          if git diff --quiet; then
+            echo "The cask already says $VERSION with these checksums. Nothing to push."
+            exit 0
+          fi
+          git diff
+
+          # Write the key where only this user can read it. It is never printed.
+          umask 077
+          key="$RUNNER_TEMP/tap-deploy-key"
+          known_hosts="$RUNNER_TEMP/known_hosts"
+          printf '%s\n' "$DEPLOY_KEY" > "$key"
+          # GitHub's published SSH host key (https://api.github.com/meta), pinned
+          # so the push cannot go to anyone else.
+          echo "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" > "$known_hosts"
+          export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$known_hosts"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Casks/better-university.rb
+          git commit -m "cask: better-university $VERSION" -m "Updated from $GH_REPO release $TAG. Refs DESK-13"
+          git push "git@github.com:${TAP_REPO}.git" HEAD:main
+
+          rm -f "$key" "$known_hosts"
