@@ -16,7 +16,8 @@
     "package:dir": "electron-vite build && electron-builder --dir --publish never -c.mac.identity=- -c.mac.hardenedRuntime=false -c.mac.notarize=false",
     "package:mac": "electron-vite build && electron-builder --mac --arm64 --x64 --publish never",
     "package:mac:adhoc": "electron-vite build && electron-builder --mac --arm64 --x64 --publish never -c.mac.identity=- -c.mac.hardenedRuntime=false -c.mac.notarize=false",
-    "package:linux": "electron-vite build && electron-builder --linux --x64 --publish never"
+    "package:linux": "electron-vite build && electron-builder --linux --x64 --publish never",
+    "package:win": "electron-vite build && electron-builder --win --x64 --publish never"
   },
   "dependencies": {
     "electron-updater": "^6.8.11",

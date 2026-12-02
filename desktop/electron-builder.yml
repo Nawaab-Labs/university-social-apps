@@ -11,6 +11,11 @@
 # AppImage is what a Linux install updates from. `--publish never` stays on every script: nothing is
 # uploaded from here, the workflow does that. The app picks the release itself and ignores this
 # block's feed at run time (see desktop/src/main/updatePolicy.ts for why).
+#
+# Windows (DESK-15): an unsigned x64 NSIS installer and a zip, for GitHub releases. There is no signing
+# certificate (the owner decided to ship unsigned for now), so SmartScreen warns; the release notes
+# say how to get past it. There is no Windows updater either: updatePolicy.ts keeps updates off on
+# win32, and the workflow uploads neither `latest.yml` nor a `.blockmap` for Windows.
 appId: com.nawaablabs.university.desktop
 productName: Better University
 directories:
@@ -50,3 +55,19 @@ linux:
   target:
     - AppImage
     - deb
+win:
+  # Never signed here: no certificate setting, and the workflow passes no signing secrets.
+  target:
+    - target: nsis
+      arch: x64
+    - target: zip
+      arch: x64
+nsis:
+  # One click, installed for the current user only (no administrator prompt), like the macOS app in
+  # Applications. Start-menu and desktop shortcuts, and an uninstaller in Settings > Apps.
+  oneClick: true
+  perMachine: false
+  # No updater on Windows, so no differential-update blockmap either.
+  differentialPackage: false
+  # Uninstalling keeps the student's encrypted data; "Forget my details" in the app removes it.
+  deleteAppDataOnUninstall: false
