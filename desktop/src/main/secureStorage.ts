@@ -1,11 +1,14 @@
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
+import { replaceFile } from './fsAtomic'
 
 /**
  * Encryption at rest, with the key held by the operating system.
  *
  * Electron's `safeStorage` encrypts with a key that lives in the OS keychain
- * (macOS Keychain, Windows DPAPI, Linux libsecret or KWallet), so the files we
+ * (macOS Keychain, Windows DPAPI, Linux libsecret or KWallet). On Windows the
+ * key is tied to the signed-in Windows account: another account on the same
+ * computer, or the same files on another computer, cannot read them, so the files we
  * write are useless without the user's login session. Everything that must not
  * sit in plain text goes through a `Cipher`: the portal credentials and the
  * scraped results.
@@ -69,7 +72,7 @@ export async function writeEncryptedFile(cipher: Cipher, filePath: string, text:
   const tempPath = `${filePath}.${process.pid}.tmp`
   try {
     await writeFile(tempPath, encrypted, { mode: 0o600 })
-    await rename(tempPath, filePath)
+    await replaceFile(tempPath, filePath)
   } catch (error) {
     await rm(tempPath, { force: true })
     throw error

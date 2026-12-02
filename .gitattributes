@@ -1,0 +1,6 @@
+# Keep line endings as LF in the working tree on every platform, so a Windows checkout
+# (CI on windows-latest, a contributor with core.autocrlf) builds the same bytes.
+* text=auto eol=lf
+*.png binary
+*.ico binary
+*.icns binary

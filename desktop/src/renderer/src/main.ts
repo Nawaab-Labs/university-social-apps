@@ -1,6 +1,7 @@
 import { PUSHABLE_DATASETS, type AcademicHistory, type Academics, type FeeProfile, type PushableDataset } from '../../shared/datasets'
 import { DEFAULT_OCR_ENDPOINT, OCR_ENDPOINT_GUIDANCE, normalizeOcrEndpoint, type AppState, type DesktopApi, type LastScrape, type OcrSettings, type ScrapeStatus, type SecondFactorType, type SendHistoryEntry, type SendOutcome, type StepId, type StepProgress, type StoredResults } from '../../shared/ipc'
 import { buildParts, describeLeftOut, leftOutTotal, summarizeParts } from '../../shared/pushBody'
+import { asksForKeychainAccess, livesInSentence, noKeychainHelp, platformFromUserAgent } from '../../shared/wording'
 
 declare global {
   interface Window {
@@ -102,7 +103,7 @@ function setupCard(state: AppState): HTMLElement {
       h(
         'p',
         { class: 'muted' },
-        'This computer has no keychain the app can use, so it will not keep your details. On Linux, install and unlock GNOME Keyring or KWallet.',
+        noKeychainHelp(state.platform),
       ),
     )
     return card
@@ -808,7 +809,7 @@ function homeScreen(state: AppState): HTMLElement {
     'div',
     {},
     h('h1', {}, 'Better University'),
-    h('p', { class: 'muted' }, `Desktop app ${state.appVersion}. It lives in your menu bar or tray; closing this window keeps it running.`),
+    h('p', { class: 'muted' }, livesInSentence(state.appVersion, state.platform)),
     h('p', { class: notice?.bad ? 'message bad' : 'message' }, notice?.text ?? ''),
     state.credentials.saved ? fetchCard(state) : setupCard(state),
     resultsCard(state),
@@ -877,7 +878,7 @@ api.onStateChanged(render)
 // The first state can take a moment (macOS may ask to use the keychain). Say so instead of showing a blank page.
 root.replaceChildren(h('p', { class: 'muted' }, 'Starting…'))
 const keychainHint = setTimeout(() => {
-  if (lastState) return
+  if (lastState || !asksForKeychainAccess(platformFromUserAgent(navigator.userAgent))) return
   root.replaceChildren(
     h('p', { class: 'muted' }, 'Starting…'),
     h('p', {}, 'If your computer asks to let Better University use its “Safe Storage” key in your keychain, choose Allow. The app keeps your details encrypted with that key.'),

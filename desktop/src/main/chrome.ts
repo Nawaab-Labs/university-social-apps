@@ -1,12 +1,14 @@
 import { access, constants } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { posix, win32 } from 'node:path'
 
 /**
  * Finding the student's own Google Chrome. The portal refuses bundled Chromium
  * at login, so the app drives the installed, branded Chrome (DS-08). Each
- * platform has a locator; Windows is here so the path is ready, and gets
- * tested for real when it ships (DESK-10).
+ * platform has a locator. The list must match where Playwright looks for
+ * `channel: 'chrome'`, or the app would say "found" and the launch would still
+ * fail. Microsoft Edge is deliberately not accepted: the library presents
+ * itself as Google Chrome and has no fallback browser.
  */
 
 export const CHROME_DOWNLOAD_URL = 'https://www.google.com/chrome/'
@@ -22,7 +24,7 @@ export type ChromeLocator = (context: LocatorContext) => string[]
 export const chromeLocators: Partial<Record<NodeJS.Platform, ChromeLocator>> = {
   darwin: ({ home }) => [
     '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    join(home, 'Applications/Google Chrome.app/Contents/MacOS/Google Chrome'),
+    posix.join(home, 'Applications/Google Chrome.app/Contents/MacOS/Google Chrome'),
   ],
   linux: () => [
     '/opt/google/chrome/chrome',
@@ -30,10 +32,18 @@ export const chromeLocators: Partial<Record<NodeJS.Platform, ChromeLocator>> = {
     '/usr/bin/google-chrome',
     '/usr/local/bin/google-chrome',
   ],
+  // Playwright's order: the per-user install first, then both Program Files, then
+  // the same two under the system drive when the variables are missing.
   win32: ({ env }) =>
-    [env['PROGRAMFILES'], env['PROGRAMFILES(X86)'], env['LOCALAPPDATA']]
+    [
+      env['LOCALAPPDATA'],
+      env['PROGRAMFILES'],
+      env['PROGRAMFILES(X86)'],
+      env['HOMEDRIVE'] ? `${env['HOMEDRIVE']}\\Program Files` : undefined,
+      env['HOMEDRIVE'] ? `${env['HOMEDRIVE']}\\Program Files (x86)` : undefined,
+    ]
       .filter((base): base is string => Boolean(base))
-      .map((base) => join(base, 'Google', 'Chrome', 'Application', 'chrome.exe')),
+      .map((base) => win32.join(base, 'Google', 'Chrome', 'Application', 'chrome.exe')),
 }
 
 export interface FindChromeOptions {
