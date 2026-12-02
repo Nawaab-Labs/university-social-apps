@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import { IPC, type AppState, type CredentialsInput, type DesktopApi, type OcrSettings, type ScrapeRequest, type SendRequest } from '../shared/ipc'
+import { IPC, type AppState, type CredentialsInput, type DesktopApi, type OcrSettingsInput, type ScrapeRequest, type SendRequest } from '../shared/ipc'
 
 // The only thing the page can reach. No generic `invoke`, no `ipcRenderer`.
 const api: DesktopApi = {
@@ -29,7 +29,8 @@ const api: DesktopApi = {
   getResults: () => ipcRenderer.invoke(IPC.getResults),
   deleteLocalData: () => ipcRenderer.invoke(IPC.deleteLocalData),
   setDiagnostics: (on: boolean) => ipcRenderer.invoke(IPC.setDiagnostics, on === true),
-  setOcrSettings: (options: OcrSettings) => ipcRenderer.invoke(IPC.setOcrSettings, { mode: options?.mode, endpoint: options?.endpoint }),
+  setOcrSettings: (options: OcrSettingsInput) => ipcRenderer.invoke(IPC.setOcrSettings, { mode: options?.mode, provider: options?.provider, endpoint: options?.endpoint }),
+  setLocalOcrConsent: (allowed: boolean) => ipcRenderer.invoke(IPC.setLocalOcrConsent, allowed),
   signIn: () => ipcRenderer.invoke(IPC.signIn),
   cancelSignIn: () => ipcRenderer.invoke(IPC.cancelSignIn),
   signOut: () => ipcRenderer.invoke(IPC.signOut),

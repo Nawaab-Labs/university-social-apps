@@ -1,1 +1,1 @@
-- This build checks that updating works: if you have 0.1.0-test.9, the app offers this version and installs it after you agree. Nothing else changed since 0.1.0-test.9.
+- OCR is included with the app and runs on your device. Allow it on first launch to enable automatic code recognition and a local endpoint other scrapers can use. Manual entry and an external OCR endpoint remain available.

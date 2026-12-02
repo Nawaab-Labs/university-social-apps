@@ -8,10 +8,17 @@ pinned to that exact version in `desktop/package.json`. Its
 under the PolyForm Strict License 1.0.0, the same licence as this repository.
 Its licence is included in the installed package's `LICENSE` file.
 
-Automatic security-code recognition uses the separate OCR HTTP service
-provided by the [upstream msrit-scraper project](https://github.com/nawaab-code/MSRIT-scraper#local-ocr-service).
-Its Python dependencies and model weights are installed and run on the
-service's computer; they are not bundled in this Electron app. Consult the
-upstream service documentation and dependency notices for their licences.
+Packaged builds include the offline OCR service supplied by the
+[upstream msrit-scraper project](https://github.com/nawaab-code/MSRIT-scraper#local-ocr-service),
+including its frozen Python runtime, dependencies and pinned model weights.
+The service runs on the user's device after explicit permission; it does not
+install packages or download model files at runtime. The app's External option
+can instead call a separately operated compatible HTTP service.
+
+The bundled helper includes its upstream licence and the distribution's
+third-party dependency and model licence notices under `resources/ocr/`.
+Those notices are generated from the pinned helper build and shipped alongside
+the runtime. Consult them for the exact components and model versions in a
+particular desktop release.
 
 The npm dependencies of the app keep their own licences.

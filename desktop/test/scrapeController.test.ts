@@ -12,8 +12,8 @@ const CREDS: PortalCredentials = {
   secondFactor: { type: 'father_mobile', value: '58392716' },
 }
 const PNG = 'iVBORw0KGgo='
-const MANUAL_OCR: OcrSettings = { mode: 'manual', endpoint: DEFAULT_OCR_ENDPOINT }
-const AUTOMATIC_OCR: OcrSettings = { mode: 'automatic', endpoint: 'https://ocr.example.test/v1/ocr' }
+const MANUAL_OCR: OcrSettings = { mode: 'manual', provider: 'bundled', localConsent: 'pending', endpoint: DEFAULT_OCR_ENDPOINT }
+const AUTOMATIC_OCR: OcrSettings = { mode: 'automatic', provider: 'external', localConsent: 'pending', endpoint: 'https://ocr.example.test/v1/ocr' }
 
 /** A library whose `scrape` is a promise the test finishes by hand. */
 function fakeLibrary() {
@@ -254,6 +254,71 @@ describe('the security code', () => {
     expect(controller.submitSecurityCode('stale', firstId)).toMatchObject({ ok: false, error: 'not_running' })
     controller.submitSecurityCode('right', prompt.requestId)
     await expect(second).resolves.toBe('right')
+  })
+
+  it('uses the injected bundled recognizer, never the external factory', async () => {
+    let ready!: (code: string | null) => void
+    const recognizeLocal = vi.fn<OcrRecognizer>(() => new Promise((resolve) => { ready = resolve }))
+    const t = setupAutomatic({
+      settings: { get: async () => ({ diagnostics: false, ocr: { ...AUTOMATIC_OCR, provider: 'bundled', localConsent: 'allowed' } }) },
+      recognizeLocal,
+    })
+    await t.controller.start({ feeProfile: false })
+    const answer = ask(t.library)
+    expect(codePrompt(t.controller).mode).toBe('automatic')
+    expect(recognizeLocal).toHaveBeenCalledOnce()
+    expect(t.createOcrClient).not.toHaveBeenCalled()
+    ready('ABC12')
+    await expect(answer).resolves.toBe('ABC12')
+  })
+
+  it.each(['pending', 'denied'] as const)('uses manual entry when local permission is %s', async (localConsent) => {
+    const recognizeLocal = vi.fn<OcrRecognizer>(async () => 'ABC12')
+    const t = setupAutomatic({
+      settings: { get: async () => ({ diagnostics: false, ocr: { ...AUTOMATIC_OCR, provider: 'bundled', localConsent } }) },
+      recognizeLocal,
+    })
+    await t.controller.start({ feeProfile: false })
+    const answer = ask(t.library)
+    expect(codePrompt(t.controller)).toMatchObject({ mode: 'manual', reason: 'unavailable' })
+    expect(recognizeLocal).not.toHaveBeenCalled()
+    expect(t.createOcrClient).not.toHaveBeenCalled()
+    t.controller.submitSecurityCode('typed', codePrompt(t.controller).requestId)
+    await expect(answer).resolves.toBe('typed')
+  })
+
+  it('manual takeover aborts bundled readiness and ignores its late response', async () => {
+    let finish!: (code: string | null) => void
+    const recognizeLocal = vi.fn<OcrRecognizer>(() => new Promise((resolve) => { finish = resolve }))
+    const t = setupAutomatic({
+      settings: { get: async () => ({ diagnostics: false, ocr: { ...AUTOMATIC_OCR, provider: 'bundled', localConsent: 'allowed' } }) },
+      recognizeLocal,
+    })
+    await t.controller.start({ feeProfile: false })
+    const answer = ask(t.library)
+    const prompt = codePrompt(t.controller)
+    t.controller.useManualSecurityCode(prompt.requestId)
+    expect(recognizeLocal.mock.calls[0]![0].signal?.aborted).toBe(true)
+    finish('STALE')
+    await Promise.resolve()
+    expect(codePrompt(t.controller).mode).toBe('manual')
+    t.controller.submitSecurityCode('typed', prompt.requestId)
+    await expect(answer).resolves.toBe('typed')
+  })
+
+  it('cancels bundled readiness with the fetch', async () => {
+    const recognizeLocal = vi.fn<OcrRecognizer>(() => new Promise(() => undefined))
+    const t = setupAutomatic({
+      settings: { get: async () => ({ diagnostics: false, ocr: { ...AUTOMATIC_OCR, provider: 'bundled', localConsent: 'allowed' } }) },
+      recognizeLocal,
+    })
+    await t.controller.start({ feeProfile: false })
+    const answer = ask(t.library)
+    const rejected = expect(answer).rejects.toMatchObject({ code: 'cancelled' })
+    t.controller.cancel()
+    await rejected
+    expect(recognizeLocal.mock.calls[0]![0].signal?.aborted).toBe(true)
+    await t.controller.whenIdle()
   })
 
   it('passes the recognized code to the library and uses manual entry if the portal rejects it', async () => {

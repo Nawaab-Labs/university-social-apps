@@ -1,6 +1,6 @@
 {
   "name": "@university-social/desktop",
-  "version": "0.1.0-test.10",
+  "version": "0.1.0-test.11",
   "private": true,
   "license": "PolyForm-Strict-1.0.0",
   "description": "Better University desktop app: reads your portal records on your own computer.",
@@ -14,14 +14,14 @@
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "test": "vitest run",
     "package:dir": "electron-vite build && electron-builder --dir --publish never -c.mac.identity=- -c.mac.hardenedRuntime=false -c.mac.notarize=false",
-    "package:mac": "electron-vite build && electron-builder --mac --arm64 --x64 --publish never",
-    "package:mac:adhoc": "electron-vite build && electron-builder --mac --arm64 --x64 --publish never -c.mac.identity=- -c.mac.hardenedRuntime=false -c.mac.notarize=false",
+    "package:mac": "electron-vite build && electron-builder --mac --publish never",
+    "package:mac:adhoc": "electron-vite build && electron-builder --mac --publish never -c.mac.identity=- -c.mac.hardenedRuntime=false -c.mac.notarize=false",
     "package:linux": "electron-vite build && electron-builder --linux --x64 --publish never",
     "package:win": "electron-vite build && electron-builder --win --x64 --publish never"
   },
   "dependencies": {
     "electron-updater": "^6.8.11",
-    "msrit-scraper": "0.3.0",
+    "msrit-scraper": "0.4.0",
     "playwright-core": "^1.65.1",
     "semver": "^7.8.6"
   },

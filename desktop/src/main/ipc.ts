@@ -16,6 +16,7 @@ import { CredentialVault, InvalidCredentialsError } from './credentials'
 import type { AccountController } from './desktop/account'
 import type { SendHistoryStore } from './desktop/historyStore'
 import type { PushController } from './desktop/push'
+import type { LocalOcrService } from './localOcr'
 import type { ResultStore } from './resultStore'
 import type { ScrapeController } from './scrapeController'
 import { ChromeNotInstalledError } from './scraper/errors'
@@ -32,6 +33,7 @@ export interface IpcDeps {
   chrome: ChromeSession
   scrape: ScrapeController
   settings: SettingsStore
+  localOcr: Pick<LocalOcrService, 'state' | 'setConsent'>
   /** The Better University sign-in (DS-04) and sending (DS-05). */
   account: AccountController
   push: PushController
@@ -85,6 +87,7 @@ export async function buildState(deps: IpcDeps): Promise<AppState> {
     stored,
     scrape: deps.scrape.state,
     settings,
+    localOcr: deps.localOcr.state,
     account,
     send: { history },
     update: deps.update.state,
@@ -258,6 +261,7 @@ export function createHandlers(deps: IpcDeps, broadcast: () => void): Record<str
     },
 
     [IPC.setOcrSettings]: async (options): Promise<ActionResult> => {
+      if (deps.scrape.running) return fail('scrape_running', 'A fetch is running. Wait for it to finish.')
       try {
         if (!(await deps.settings.setOcrSettings(options))) {
           return fail('invalid_input', `Choose an OCR mode and enter a valid endpoint. ${OCR_ENDPOINT_GUIDANCE}`)
@@ -266,6 +270,19 @@ export function createHandlers(deps: IpcDeps, broadcast: () => void): Record<str
         return { ok: true }
       } catch {
         return fail('failed', 'Could not save your OCR settings.')
+      }
+    },
+
+    [IPC.setLocalOcrConsent]: async (allowed): Promise<ActionResult> => {
+      if (typeof allowed !== 'boolean') return fail('invalid_input', 'Choose whether to enable on-device OCR.')
+      try {
+        await deps.settings.setLocalOcrConsent(allowed)
+        // Persist consent first, then manage the shared local service. Do not hold IPC for model startup.
+        void deps.localOcr.setConsent(allowed ? 'allowed' : 'denied')
+        broadcast()
+        return { ok: true }
+      } catch {
+        return fail('failed', 'Could not save on-device OCR permission.')
       }
     },
 
