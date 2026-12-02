@@ -277,8 +277,9 @@ keep it. Check the SHA-256 with `Get-FileHash -Algorithm SHA256 <file>` against
 same.
 
 - **Install.** The installer is a short wizard, for the current user only (no
-  administrator password; it installs under `%LOCALAPPDATA%\\Programs\\Better University`), and adds Start-menu and desktop shortcuts and an
-  entry in Settings, Apps. The zip needs no install: unzip it and run
+  administrator password; it installs under
+  `%LOCALAPPDATA%\Programs\Better University`), and adds Start-menu and desktop
+  shortcuts and an entry in Settings, Apps. The zip needs no install: unzip it and run
   `Better University.exe`. Uninstalling keeps your data; **Forget my details** in
   the app removes it (it lives in `%APPDATA%\Better University`).
 - **Chrome.** The app drives Google Chrome, found in the per-user install
