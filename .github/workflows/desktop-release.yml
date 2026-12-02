@@ -148,6 +148,8 @@ jobs:
             grep -q 'source=Notarized Developer ID' <<<"$verdict"
             echo "$app is signed and notarized"
           done
+      - name: Update files must name bare files
+        run: node desktop/scripts/check-update-files.mjs desktop/dist/latest*.yml
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-macos
@@ -196,6 +198,8 @@ jobs:
             codesign -dv "$app" 2>&1 | grep -q 'Signature=adhoc'
             echo "$app is ad-hoc signed"
           done
+      - name: Update files must name bare files
+        run: node desktop/scripts/check-update-files.mjs desktop/dist/latest*.yml
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-macos
@@ -229,6 +233,8 @@ jobs:
         env:
           GOOGLE_DESKTOP_CLIENT_ID: ${{ secrets.GOOGLE_DESKTOP_CLIENT_ID }}
           GOOGLE_DESKTOP_CLIENT_SECRET: ${{ secrets.GOOGLE_DESKTOP_CLIENT_SECRET }}
+      - name: Update files must name bare files
+        run: node desktop/scripts/check-update-files.mjs desktop/dist/latest*.yml
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-linux
