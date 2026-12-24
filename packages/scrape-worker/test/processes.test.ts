@@ -22,11 +22,16 @@ let queue: ReturnType<typeof job>[]
 let dir: string
 let child: ChildProcess | undefined
 let output: string
+/** How long the release route takes; null means it never answers. */
+let releaseDelayMs: number | null
+let releasedAt: number[]
 
 beforeEach(async () => {
   seen = []
   queue = []
   output = ''
+  releaseDelayMs = 0
+  releasedAt = []
   dir = await mkdtemp(path.join(tmpdir(), 'worker-process-'))
   await writeFile(path.join(dir, 'token'), 'fake-identity-token\n')
   server = createServer((request, response) => {
@@ -43,6 +48,11 @@ beforeEach(async () => {
       if (route === '/api/worker/pipeline/jobs/claim') {
         const next = queue.shift()
         return next ? reply({ job: next }) : reply(null, 204)
+      }
+      if (route.endsWith('/release')) {
+        // Counted only if the worker was still there to hear the answer.
+        if (releaseDelayMs !== null) setTimeout(() => { if (!response.destroyed) { releasedAt.push(Date.now()); reply({}) } }, releaseDelayMs)
+        return
       }
       reply({})
     })
@@ -121,6 +131,56 @@ describe.skipIf(process.platform === 'win32')('managed worker process', () => {
     expect(seen.some(done('single'))).toBe(true)
     expect(seen.some((entry) => entry.path === '/api/worker/pipeline/jobs/claim')).toBe(false)
     expectNoPersonalValues()
+  })
+
+  const execution = (usn: string, extra: Record<string, string>) => start({
+    SCRAPE_USN: usn, SCRAPE_DD: '07', SCRAPE_MM: '08', SCRAPE_YYYY: '2001',
+    SCRAPE_SECOND_FACTOR_TYPE: 'mother_mobile', SCRAPE_SECOND_FACTOR_VALUE: '5551234567',
+    // The default of one execution.
+    SHUTDOWN_GRACE_MS: '',
+    ...extra,
+  })
+  const loggingIn = () => seen.some((entry) => entry.body?.stage === 'login')
+
+  it('releases a stage that fails during the grace period before exiting', async () => {
+    releaseDelayMs = 1000
+    const exit = execution('1XX00XX998', { SCRAPE_KIND: 'private_details', SCRAPE_JOB_ID: 'single', SCRAPE_ATTEMPT: '3' })
+    await until(loggingIn)
+    child!.kill('SIGTERM')
+    expect(await exit).toBe(0)
+    expect(releasedAt).toHaveLength(1)
+    expect(seen.find(released('single'))?.body).toEqual({ attempt: 3 })
+    expect(seen.some((entry) => entry.body?.status === 'error')).toBe(false)
+  })
+
+  it('releases the later stages when the running one completes during the grace period', async () => {
+    releaseDelayMs = 1000
+    const usn = '1XX00XX997'
+    const first = `${usn}::initial_academics`
+    const second = `${usn}::private_details`
+    const exit = execution(usn, {
+      SCRAPE_STAGES: JSON.stringify([{ id: first, kind: 'initial_academics', attempt: 2 }, { id: second, kind: 'private_details', attempt: 4 }]),
+    })
+    await until(loggingIn)
+    child!.kill('SIGTERM')
+    expect(await exit).toBe(0)
+    const release = (id: string) => seen.find(released(encodeURIComponent(id)))
+    expect(seen.some(done(encodeURIComponent(first)))).toBe(true)
+    expect(release(second)?.body).toEqual({ attempt: 4 })
+    // The finished one is offered too; the server refuses it.
+    expect(release(first)?.body).toEqual({ attempt: 2 })
+    expect(releasedAt).toHaveLength(2)
+  })
+
+  it('exits inside Cloud Run\'s ten seconds when the stage and the release both hang', async () => {
+    releaseDelayMs = null
+    const exit = execution('1XX00XX999', { SCRAPE_KIND: 'private_details', SCRAPE_JOB_ID: 'single', SCRAPE_ATTEMPT: '1' })
+    await until(loggingIn)
+    const stoppedAt = Date.now()
+    child!.kill('SIGTERM')
+    expect(await exit).toBe(0)
+    expect(Date.now() - stoppedAt).toBeLessThan(10_000)
+    expect(seen.some(released('single'))).toBe(true)
   })
 
   it('refuses to start without an identity', async () => {

@@ -57,9 +57,17 @@ async function managed(): Promise<void> {
     await ensureChrome(env, say)
     const { createExecution } = await import('./managed/execution.js')
     const execution = createExecution({ env, api })
-    onSignal(() => execution.stop(Number(env.SHUTDOWN_GRACE_MS) || 4000))
+    let stopped: Promise<void> | undefined
+    onSignal(() => (stopped = execution.stop(Number(env.SHUTDOWN_GRACE_MS) || 4000)))
+    let code: number
+    try {
+      code = await execution.run()
+    } finally {
+      // A stage can end while the releases are still being sent: exiting then would drop them.
+      await stopped
+    }
     // The library's browser can keep the process alive after the last stage.
-    process.exit(await execution.run())
+    process.exit(code)
   }
   // Claiming without a browser would only use up students' attempts.
   if (!(await ensureChrome(env, say))) throw new Error(CHROME_MISSING)

@@ -73,6 +73,12 @@ still running and releases those jobs. Give the platform a longer grace period
 than that. A server without shared limits answers 404 to the release, and the
 lease lapses instead.
 
+One execution has to stop inside Cloud Run's 10 seconds. It exits at most about
+**9 seconds** after SIGTERM: 4 seconds for the stage to end, then up to 5 for the
+releases, which are sent together. It exits sooner when both finish sooner.
+Raising `SHUTDOWN_GRACE_MS` above 4000 there leaves too little time to release.
+The long-running worker waits 20 seconds by default, so give its pod at least 30.
+
 ## Metrics mode
 
 `metrics` serves `/stats` (JSON), `/metrics` (Prometheus), `/healthz` and
