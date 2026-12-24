@@ -1,0 +1,29 @@
+{
+  "name": "@university-social/scraper-host",
+  "version": "0.1.0",
+  "private": true,
+  "license": "PolyForm-Strict-1.0.0",
+  "description": "Runs a compatible scraper (scrape-worker.md SW-03) for the desktop app and the worker image.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": ["dist"],
+  "scripts": {
+    "build": "node scripts/clean.mjs && tsc -p tsconfig.build.json && node scripts/copy-assets.mjs",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "npm run build && vitest run"
+  },
+  "dependencies": {
+    "ajv": "^8.20.0",
+    "ajv-formats": "^3.0.1",
+    "msrit-scraper": "0.4.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "vitest": "^5.1.2"
+  }
+}
