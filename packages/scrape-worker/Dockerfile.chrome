@@ -1,0 +1,12 @@
+# Adds Google Chrome, for a private image of our own. Do not publish the result:
+# nothing grants the right to redistribute Chrome.
+#   docker build -f packages/scrape-worker/Dockerfile.chrome --build-arg BASE=scrape-worker -t scrape-worker-chrome .
+ARG BASE=scrape-worker
+FROM ${BASE}
+USER root
+RUN wget -qO /usr/share/keyrings/google-chrome.asc https://dl.google.com/linux/linux_signing_key.pub \
+ && echo "deb [arch=amd64 signed-by=/usr/share/keyrings/google-chrome.asc] https://dl.google.com/linux/chrome/deb/ stable main" > /etc/apt/sources.list.d/google-chrome.list \
+ && rm /opt/google/chrome \
+ && apt-get update && apt-get install -y --no-install-recommends google-chrome-stable \
+ && rm -rf /var/lib/apt/lists/* /var/cache/apt/* /etc/apt/sources.list.d/google-chrome*
+USER 10001:10001
