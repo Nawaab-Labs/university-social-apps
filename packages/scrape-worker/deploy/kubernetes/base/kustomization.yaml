@@ -1,0 +1,17 @@
+# The long-running worker and the metrics server (scrape-worker.md SW-06).
+# Apply an overlay, not this: the overlay gives the image digests, the server
+# and the token audience. Read ../../README.md first.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: scrape-worker
+resources:
+  - namespace.yaml
+  - serviceaccount.yaml
+  - worker.yaml
+  - metrics.yaml
+  - disruption-budget.yaml
+  - network-policy.yaml
+configMapGenerator:
+  - name: scrape-worker-config
+    literals:
+      - WORKER_API_BASE=https://set-in-your-overlay.invalid

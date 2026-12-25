@@ -1,0 +1,102 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: scrape-worker
+  labels: &labels
+    app.kubernetes.io/name: scrape-worker
+    app.kubernetes.io/component: worker
+spec:
+  replicas: 1
+  selector:
+    matchLabels: *labels
+  template:
+    metadata:
+      labels: *labels
+    spec:
+      serviceAccountName: scrape-worker
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # On SIGTERM: up to 20 s for running stages, then up to 10 s to stop them,
+      # give their jobs back and sign off.
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: worker
+          # The private image with Google Chrome: your registry and digest.
+          image: scrape-worker-chrome
+          args: ["managed"]
+          env:
+            - name: WORKER_AUTH_MODE
+              value: oidc-file
+            - name: WORKER_IDENTITY_TOKEN_FILE
+              value: /var/run/secrets/worker/token
+            - name: WORKER_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            # One stage per pod, so that the autoscaler's desired_workers is a
+            # number of pods.
+            - name: PIPELINE_MAX_CONCURRENT
+              value: "1"
+            - name: SHUTDOWN_GRACE_MS
+              value: "20000"
+            - name: CF_ACCESS_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: scrape-worker-cf-access
+                  key: CF_ACCESS_CLIENT_ID
+                  optional: true
+            - name: CF_ACCESS_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: scrape-worker-cf-access
+                  key: CF_ACCESS_CLIENT_SECRET
+                  optional: true
+          envFrom:
+            - configMapRef:
+                name: scrape-worker-config
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 500m
+              memory: 768Mi
+              ephemeral-storage: 128Mi
+            limits:
+              cpu: "2"
+              memory: 2Gi
+              ephemeral-storage: 1Gi
+          volumeMounts:
+            - name: identity
+              mountPath: /var/run/secrets/worker
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+            - name: shm
+              mountPath: /dev/shm
+      volumes:
+        - name: identity
+          projected:
+            defaultMode: 0440
+            sources:
+              - serviceAccountToken:
+                  audience: set-in-your-overlay
+                  expirationSeconds: 3600
+                  path: token
+        - name: tmp
+          emptyDir:
+            sizeLimit: 512Mi
+        # Counts against the memory limit.
+        - name: shm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 256Mi

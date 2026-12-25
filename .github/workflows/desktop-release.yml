@@ -362,7 +362,7 @@ jobs:
       # The check job tests on Linux; this runs the same tests where the Windows-only code (paths,
       # file replacement, Chrome locations) actually executes.
       - name: Unit tests on Windows
-        run: npm test
+        run: npm test -w desktop
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'

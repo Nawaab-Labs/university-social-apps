@@ -1,0 +1,12 @@
+:root { color-scheme: light dark; font: 16px/1.5 system-ui, sans-serif; }
+body { margin: 0; padding: 16px; }
+main { max-width: 32rem; margin: 0 auto; }
+h1 { font-size: 1.4rem; }
+label { display: block; margin: 12px 0; }
+input:not([type="checkbox"]), select { display: block; box-sizing: border-box; width: 100%; padding: 8px; font: inherit; }
+button { font: inherit; padding: 8px 16px; margin: 8px 8px 0 0; }
+.note { opacity: 0.8; }
+#message { border-left: 4px solid #c0392b; padding-left: 8px; }
+#code-image { display: block; max-width: 100%; min-height: 3rem; background: #fff; }
+pre { white-space: pre-wrap; }
+[hidden] { display: none !important; }

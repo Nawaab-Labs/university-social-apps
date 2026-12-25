@@ -1,0 +1,13 @@
+*
+!LICENSE
+!THIRD_PARTY_NOTICES.md
+!package.json
+!package-lock.json
+!desktop/package.json
+!packages/scraper-host
+!packages/scrape-worker
+**/node_modules
+**/dist
+**/test
+**/_port
+**/.env*

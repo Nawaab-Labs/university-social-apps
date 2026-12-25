@@ -1,0 +1,196 @@
+name: Scrape worker image
+
+# DESK-25, scrape-worker.md SW-07. Pull requests and main build and test only.
+# Publishing to ghcr.io/nawaab-labs/scrape-worker happens only for a pushed tag
+# `scrape-worker-vX.Y.Z` on a commit on main. The bytes published are the bytes
+# tested: the test job writes them to an archive and the publish job copies it.
+# packages/scrape-worker/Dockerfile.chrome is built here to test it and is never
+# published: nothing grants the right to redistribute Google Chrome.
+on:
+  pull_request:
+    paths:
+      - "packages/scrape-worker/**"
+      - "packages/scraper-host/**"
+      - "package.json"
+      - "package-lock.json"
+      - "LICENSE"
+      - "THIRD_PARTY_NOTICES.md"
+      - ".github/workflows/scrape-worker-image.yml"
+  push:
+    branches: [main]
+    tags: ["scrape-worker-v*"]
+    # Not applied to tag pushes.
+    paths:
+      - "packages/scrape-worker/**"
+      - "packages/scraper-host/**"
+      - "package.json"
+      - "package-lock.json"
+      - "LICENSE"
+      - "THIRD_PARTY_NOTICES.md"
+      - ".github/workflows/scrape-worker-image.yml"
+  workflow_dispatch:
+
+# Every job reads only. The publish job asks for more on its own.
+permissions:
+  contents: read
+
+concurrency:
+  group: scrape-worker-image-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+env:
+  IMAGE: ghcr.io/nawaab-labs/scrape-worker
+  # Pinned by digest, so that the builder and the bill of materials scanner
+  # cannot change under us.
+  BUILDKIT: moby/buildkit@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+  SBOM_SCANNER: docker/buildkit-syft-scanner@sha256:a190379321cf51fba8c284a1834555b55e7bf58d577d574db23370461defc430
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      digest: ${{ steps.build.outputs.digest }}
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      REF_TYPE: ${{ github.ref_type }}
+      REF_NAME: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history, to compare a tag with main.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: A release tag must be a version, on main, matching the package
+        id: version
+        run: |
+          version=0.0.0
+          if [ "$REF_TYPE" = tag ]; then
+            if ! printf '%s' "$REF_NAME" | grep -Eq '^scrape-worker-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'; then
+              echo "::error::A release tag is scrape-worker-vX.Y.Z."
+              exit 1
+            fi
+            version="${REF_NAME#scrape-worker-v}"
+            if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+              echo "::error::Tag $REF_NAME is not on main. Merge first, then tag the commit on main."
+              exit 1
+            fi
+            package=$(jq -r .version packages/scrape-worker/package.json)
+            if [ "$package" != "$version" ]; then
+              echo "::error::Tag $REF_NAME means $version, but packages/scrape-worker/package.json says $package."
+              exit 1
+            fi
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm test -w packages/scraper-host -w packages/scrape-worker
+
+      - name: Build the image, with its bill of materials and provenance
+        id: build
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          docker buildx create --name pinned --driver docker-container --driver-opt "image=$BUILDKIT"
+          docker buildx build --builder pinned --platform linux/amd64 \
+            -f packages/scrape-worker/Dockerfile \
+            --build-arg "GIT_COMMIT=$GITHUB_SHA" --build-arg "VERSION=$VERSION" \
+            --attest type=provenance,mode=max \
+            --attest "type=sbom,generator=$SBOM_SCANNER" \
+            --metadata-file "$RUNNER_TEMP/build.json" \
+            --output "type=oci,dest=$RUNNER_TEMP/scrape-worker.oci.tar" \
+            .
+          echo "digest=$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/build.json")" >> "$GITHUB_OUTPUT"
+          # The same image, in a form the local Docker can load.
+          skopeo copy "oci-archive:$RUNNER_TEMP/scrape-worker.oci.tar" "docker-archive:$RUNNER_TEMP/load.tar:scrape-worker:test"
+          docker load -i "$RUNNER_TEMP/load.tar"
+          rm "$RUNNER_TEMP/load.tar"
+
+      - name: Smoke tests
+        run: packages/scrape-worker/ci/smoke.sh image scrape-worker:test
+
+      - name: The private image with Google Chrome builds and starts (never published)
+        run: |
+          docker buildx build --builder default --load \
+            -f packages/scrape-worker/Dockerfile.chrome --build-arg BASE=scrape-worker:test \
+            -t scrape-worker-chrome:test .
+          packages/scrape-worker/ci/smoke.sh chrome scrape-worker-chrome:test
+
+      - name: Keep the tested image for the publish job
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scrape-worker-image
+          path: ${{ runner.temp }}/scrape-worker.oci.tar
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  publish:
+    needs: test
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # The owner limits this environment to scrape-worker-v* tags.
+    environment: scrape-worker-release
+    permissions:
+      # To push the image.
+      packages: write
+      # For the keyless signature.
+      id-token: write
+    env:
+      VERSION: ${{ needs.test.outputs.version }}
+      DIGEST: ${{ needs.test.outputs.digest }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: scrape-worker-image
+          path: ${{ runner.temp }}
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.7
+      - name: Sign in to the registry
+        env:
+          TOKEN: ${{ github.token }}
+        run: printf '%s' "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: A published version is never replaced
+        run: |
+          if skopeo inspect --raw "docker://$IMAGE:$VERSION" >/dev/null 2>"$RUNNER_TEMP/inspect.err"; then
+            echo "::error::$IMAGE:$VERSION already exists. Publish a new version."
+            exit 1
+          fi
+          # Anything but "there is no such image" stops the release.
+          if ! grep -Eiq 'manifest unknown|name unknown' "$RUNNER_TEMP/inspect.err"; then
+            cat "$RUNNER_TEMP/inspect.err"
+            exit 1
+          fi
+      - name: Push the tested image
+        run: |
+          skopeo copy --all --preserve-digests "oci-archive:$RUNNER_TEMP/scrape-worker.oci.tar" "docker://$IMAGE:$VERSION"
+          pushed="sha256:$(skopeo inspect --raw "docker://$IMAGE:$VERSION" | sha256sum | cut -d' ' -f1)"
+          if [ "$pushed" != "$DIGEST" ]; then
+            echo "::error::Pushed $pushed, but tested $DIGEST."
+            exit 1
+          fi
+      - name: Sign by digest, and record it
+        run: |
+          cosign sign --yes --recursive "$IMAGE@$DIGEST"
+          {
+            echo "## $IMAGE:$VERSION"
+            echo
+            echo "\`$IMAGE@$DIGEST\`"
+            echo
+            echo "Verify:"
+            echo
+            echo '```'
+            echo "cosign verify $IMAGE@$DIGEST \\"
+            echo "  --certificate-oidc-issuer https://token.actions.githubusercontent.com \\"
+            echo "  --certificate-identity https://github.com/$GITHUB_REPOSITORY/.github/workflows/scrape-worker-image.yml@$GITHUB_REF"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

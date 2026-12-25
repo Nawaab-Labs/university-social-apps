@@ -144,6 +144,7 @@ The app reads the portal with
 | Folder | What |
 | --- | --- |
 | `desktop/` | Electron tray app |
+| `packages/scraper-host/` | Runs compatible scrapers; [how to write one](packages/scraper-host/README.md) |
 | `ios/`, `android/` | Mobile apps (later) |
 
 The design is in the private `better-university` repository, so links to it do
