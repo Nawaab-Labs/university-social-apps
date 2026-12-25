@@ -1,5 +1,6 @@
-import { app, BrowserWindow, Notification, safeStorage, shell, type Tray } from 'electron'
+import { app, BrowserWindow, dialog, Notification, safeStorage, shell, type Tray } from 'electron'
 import { autoUpdater } from 'electron-updater'
+import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { findChrome } from './chrome'
 import { ChromeSession } from './chromeSession'
@@ -15,6 +16,10 @@ import { LocalOcrService } from './localOcr'
 import { ResultStore } from './resultStore'
 import { ScrapeController } from './scrapeController'
 import { createOcrClient, scrape } from './scraper'
+import { CATALOGUE } from './scraper/catalogue'
+import { ScraperData } from './scraper/data'
+import { ScraperHub } from './scraper/hub'
+import { ScraperInstaller } from './scraper/install'
 import { LIBRARY_VERSION } from './scraper/version'
 import { createSafeStorageCipher } from './secureStorage'
 import { SettingsStore } from './settings'
@@ -117,6 +122,49 @@ function main(): void {
         // Manual entry needs the student's attention.
         onCodeNeeded: showWindow,
       })
+      // A scraper's release file is downloaded only here, and only what the catalogue in the app names.
+      const installer = new ScraperInstaller({ root: join(userData, 'scrapers'), catalogue: CATALOGUE, fetch: (url, init) => fetch(url, init) })
+      const window = (): BrowserWindow => {
+        showWindow()
+        return mainWindow!
+      }
+      const scrapers = new ScraperHub({
+        msrit: scrapeController,
+        installer,
+        catalogue: CATALOGUE,
+        data: new ScraperData(cipher, join(userData, 'scraper-data')),
+        cipher,
+        filePath: join(userData, 'scraper-choice.json'),
+        // Installed and attached scrapers run with this app in Node mode: the student needs no Node of their own.
+        nodePath: process.execPath,
+        isWindowVisible,
+        onChange: broadcast,
+        onCodeNeeded: showWindow,
+        pickFolder: async () => {
+          const picked = await dialog.showOpenDialog(window(), { title: 'Choose a scraper folder', properties: ['openDirectory'] })
+          return picked.canceled ? null : (picked.filePaths[0] ?? null)
+        },
+        confirmFolder: async ({ name, path }) => {
+          const answer = await dialog.showMessageBox(window(), {
+            type: 'warning',
+            title: 'Run this scraper?',
+            message: `Allow “${name}” from this folder to run?\n\n${path}`,
+            detail:
+              'It is not sandboxed: it runs with your own rights on this computer, so it can read your files and use the network. It receives the details you enter for it, including any password. Better University has not checked it. You will be asked again if any file in the folder changes.',
+            buttons: ['Cancel', 'Allow this scraper'],
+            defaultId: 0,
+            cancelId: 0,
+          })
+          return answer.response === 1
+        },
+        saveExport: async (fileName, text) => {
+          const picked = await dialog.showSaveDialog(window(), { title: 'Export records', defaultPath: fileName, filters: [{ name: 'JSON', extensions: ['json'] }] })
+          if (picked.canceled || !picked.filePath) return false
+          await writeFile(picked.filePath, text, { mode: 0o600 })
+          return true
+        },
+      })
+
       // Requests to Better University and Google are made here, in the main process; the window cannot reach the network.
       const request = (url: string, init: RequestInit): Promise<Response> => fetch(url, init)
       const account = new AccountController({
@@ -141,7 +189,7 @@ function main(): void {
         platform: clientPlatform(),
         libraryVersion: LIBRARY_VERSION,
         isWindowVisible,
-        scrapeRunning: () => scrapeController.running,
+        scrapeRunning: () => scrapers.running,
         onChange: broadcast,
       })
       // Looks for a newer release on start and once a day; downloads and restarts only when the student clicks (DESK-14).
@@ -151,7 +199,7 @@ function main(): void {
         updater: autoUpdater,
         fetch: request,
         // Restarting would cut off a fetch, a send, an open sign-in or the test Chrome.
-        busy: () => scrapeController.running || push.sending || account.signingIn || chrome.running,
+        busy: () => scrapers.running || push.sending || account.signingIn || chrome.running,
         onChange: broadcast,
         // The app mostly sits in the tray: say so when a background check finds a new version and the window is hidden.
         notifyAvailable: (version) => {
@@ -161,7 +209,7 @@ function main(): void {
           notification.show()
         },
       })
-      const deps = { appVersion: app.getVersion(), cipher, vault, store, chrome, scrape: scrapeController, settings, diagnosticsDir, account, push, history, update, localOcr }
+      const deps = { appVersion: app.getVersion(), cipher, vault, store, chrome, scrapers, settings, diagnosticsDir, account, push, history, update, localOcr }
       registerIpc(deps, broadcast, () => mainWindow)
 
       let quitCleanup: Promise<unknown> | null = null
@@ -175,9 +223,9 @@ function main(): void {
           event.preventDefault()
           if (!quitCleanup) {
             // Stop our shared helper on every quit, including an approved updater restart.
-            if (scrapeController.running) scrapeController.cancel()
+            if (scrapers.running) scrapers.cancel()
             const timeout = new Promise<void>((resolve) => setTimeout(resolve, 5000))
-            quitCleanup = Promise.all([localOcr.stop(), Promise.race([Promise.all([scrapeController.whenIdle(), chrome.close()]), timeout])])
+            quitCleanup = Promise.all([localOcr.stop(), Promise.race([Promise.all([scrapers.whenIdle(), chrome.close()]), timeout])])
             const finishQuit = (): void => {
               chromeClosedForQuit = true
               app.quit()

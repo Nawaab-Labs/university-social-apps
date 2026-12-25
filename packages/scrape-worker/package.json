@@ -1,0 +1,21 @@
+{
+  "name": "@university-social/scrape-worker",
+  "version": "0.1.0",
+  "private": true,
+  "license": "PolyForm-Strict-1.0.0",
+  "description": "The scrape worker image: standalone for one's own records, managed for our queue (scrape-worker.md).",
+  "type": "module",
+  "scripts": {
+    "build": "npm run build -w @university-social/scraper-host && node scripts/build.mjs",
+    "typecheck": "npm run build -w @university-social/scraper-host && tsc --noEmit -p tsconfig.json",
+    "test": "npm run build && vitest run"
+  },
+  "dependencies": {
+    "@university-social/scraper-host": "0.1.0",
+    "msrit-scraper": "0.4.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "vitest": "^5.1.2"
+  }
+}

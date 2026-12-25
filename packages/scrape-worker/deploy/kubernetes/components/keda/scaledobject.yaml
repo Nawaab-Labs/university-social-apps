@@ -1,0 +1,30 @@
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: scrape-worker
+  # A component's resources miss the base's namespace.
+  namespace: scrape-worker
+spec:
+  scaleTargetRef:
+    name: scrape-worker
+  # Never zero by itself: with no worker heartbeat the server sends the work to
+  # Cloud Run.
+  minReplicaCount: 1
+  # Never above the server's PIPELINE_PORTAL_SLOT_LIMIT (3 unless changed).
+  # More pods would not get more work: the server holds the limit.
+  maxReplicaCount: 3
+  pollingInterval: 30
+  fallback:
+    failureThreshold: 3
+    replicas: 1
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleDown:
+          stabilizationWindowSeconds: 600
+  triggers:
+    - type: metrics-api
+      metadata:
+        url: http://scrape-worker-metrics.scrape-worker.svc:9090/stats
+        valueLocation: desired_workers
+        targetValue: "1"

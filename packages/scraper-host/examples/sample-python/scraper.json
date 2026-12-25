@@ -1,0 +1,14 @@
+{
+  "protocol": 1,
+  "id": "sample-python",
+  "name": "Sample (invented data)",
+  "version": "1.0.0",
+  "command": ["python3", "sample.py"],
+  "status": "draft",
+  "credentials": [
+    { "key": "username", "label": "Username", "type": "text" },
+    { "key": "password", "label": "Password", "type": "password" }
+  ],
+  "stages": ["academics", "academic_history"],
+  "uploads": ["academics", "academic_history"]
+}

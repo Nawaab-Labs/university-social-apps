@@ -1,0 +1,11 @@
+{
+  "protocol": 1,
+  "id": "misbehave",
+  "name": "Misbehaving scraper for tests",
+  "version": "1.0.0",
+  "command": ["node", "scraper.mjs"],
+  "status": "draft",
+  "credentials": [{ "key": "mode", "label": "Mode", "type": "text" }],
+  "stages": ["academics", "academic_history"],
+  "uploads": ["academics", "academic_history"]
+}

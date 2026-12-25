@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scrape worker</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<main>
+<h1>Read your own records</h1>
+<p class="note">Everything stays on this computer: your details go only to the scraper you pick, and nothing is saved.</p>
+<p id="message" role="alert" hidden></p>
+
+<form id="token-form" hidden>
+<label>Access token (printed when the program started)<input id="token" type="password" autocomplete="off" required></label>
+<button>Continue</button>
+</form>
+
+<form id="start-form" hidden>
+<label>Scraper<select id="scraper"></select></label>
+<div id="fields"></div>
+<label id="trust-row" class="check" hidden><input id="trust" type="checkbox"> This scraper is not built in. It runs with my rights and receives these details. Run it.</label>
+<button>Start</button>
+</form>
+
+<section id="run" hidden>
+<p id="status" aria-live="polite"></p>
+<form id="code-form" hidden>
+<img id="code-image" alt="Security code shown by the portal">
+<label>Type the code<input id="code" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="64" required></label>
+<button>Send</button>
+</form>
+<pre id="errors" hidden></pre>
+<button id="download" type="button" hidden>Download JSON</button>
+<button id="forget" type="button">Cancel</button>
+</section>
+</main>
+<script src="/app.js" type="module"></script>
+</body>
+</html>

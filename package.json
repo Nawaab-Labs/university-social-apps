@@ -5,7 +5,8 @@
   "license": "PolyForm-Strict-1.0.0",
   "description": "Better University client apps: desktop now, iOS and Android later.",
   "workspaces": [
-    "desktop"
+    "desktop",
+    "packages/*"
   ],
   "engines": {
     "node": ">=22.12"
@@ -13,9 +14,9 @@
   "scripts": {
     "desktop": "npm run start -w desktop",
     "lint": "eslint .",
-    "typecheck": "npm run typecheck -w desktop",
-    "test": "npm test -w desktop",
-    "build": "npm run build -w desktop"
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm test --workspaces --if-present",
+    "build": "npm run build --workspaces --if-present"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

@@ -1,0 +1,15 @@
+# Optional autoscaling. Needs KEDA installed in the cluster (https://keda.sh).
+# Without this component the worker has the fixed number of replicas in
+# base/worker.yaml.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - scaledobject.yaml
+patches:
+  # KEDA owns the number of replicas: applying again must not reset it.
+  - target:
+      kind: Deployment
+      name: scrape-worker
+    patch: |
+      - op: remove
+        path: /spec/replicas
