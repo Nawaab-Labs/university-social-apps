@@ -118,4 +118,20 @@ describe('the command line', () => {
     expect(JSON.parse(out).records).toEqual({ typed: 'CD34' })
     expect(said).not.toContain('CD34')
   })
+
+  it('puts the result on stdout when the output file cannot be written', async () => {
+    const input = new PassThrough()
+    const output = new PassThrough()
+    const status = new PassThrough()
+    let out = ''
+    let said = ''
+    output.on('data', (chunk) => { out += chunk })
+    status.on('data', (chunk) => { said += chunk; if (said.includes('type the code') && !input.writableEnded) input.end('CD34\n') })
+    input.write('{"username":"u"}\n')
+    const missing = path.join(folder, 'no-such-folder', 'records.json')
+    const code = await runScrapeCli(['--scraper', 'mounted:fake', '--trust', '--out', missing], { SCRAPERS_DIR: folder }, { input, output, status })
+    expect(code).toBe(2)
+    expect(JSON.parse(out).records).toEqual({ typed: 'CD34' })
+    expect(said).toContain('Cannot write')
+  })
 })

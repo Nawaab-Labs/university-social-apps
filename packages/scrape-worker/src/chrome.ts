@@ -75,7 +75,7 @@ export async function installChrome({ env, fetchImpl = fetch, log }: { env: Env;
     await rm(target, { recursive: true, force: true })
     // Within one volume, so the folder appears whole.
     await rename(path.join(unpacked, 'opt', 'google', 'chrome'), target)
-    log('Google Chrome is installed.')
+    log('Google Chrome was downloaded.')
   } finally {
     await rm(work, { recursive: true, force: true })
   }

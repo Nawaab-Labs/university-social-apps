@@ -46,9 +46,15 @@ and no Python.
 **Command line.** One run, with the result on stdout:
 
 ```bash
-docker run --rm -it -v scrape-chrome:/chrome -v "$PWD:/out" scrape-worker \
+docker run --rm -it --user "$(id -u):$(id -g)" \
+  -v scrape-chrome:/chrome -v "$PWD:/out" scrape-worker \
   scrape --code-image /out/code.png --out /out/records.json
 ```
+
+`--user` lets the container write into your folder. Fetch Chrome with the
+`standalone` command above first: the volume belongs to the image's own user, so
+another user can read it but not download into it. With rootless Podman, add
+`--userns=keep-id`.
 
 Without a terminal, give the details as one JSON object on the first line of
 input, then the code on the next.

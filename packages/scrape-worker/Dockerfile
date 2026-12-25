@@ -35,6 +35,8 @@ WORKDIR /app
 COPY --from=build /app/package.json ./
 COPY --from=build /app/node_modules node_modules
 COPY --from=build /app/packages/scraper-host/package.json packages/scraper-host/
+# npm does not hoist every dependency: ajv stays beside the package that needs it.
+COPY --from=build /app/packages/scraper-host/node_modules packages/scraper-host/node_modules
 COPY --from=build /app/packages/scraper-host/dist packages/scraper-host/dist
 COPY --from=build /app/packages/scrape-worker/package.json packages/scrape-worker/
 COPY --from=build /app/packages/scrape-worker/dist packages/scrape-worker/dist
@@ -44,6 +46,8 @@ RUN cp scraper/run_stage.mjs scraper/run_stages.mjs \
  && echo "await import('./run_stage.mjs')" > scraper/run_stage.js \
  && echo "await import('./run_stages.mjs')" > scraper/run_stages.js \
  && echo '{"type":"module"}' > scraper/package.json
+# Fail the build, not the first start, if a dependency did not make it across.
+RUN node --input-type=module -e "await import('/app/packages/scrape-worker/dist/standalone/jobs.js'); await import('msrit-scraper'); const { listScrapers } = await import('/app/packages/scrape-worker/dist/standalone/scrapers.js'); await listScrapers()"
 ARG GIT_COMMIT=unknown
 ENV NODE_ENV=production HOME=/tmp WORKER_COMMIT=${GIT_COMMIT}
 USER 10001:10001

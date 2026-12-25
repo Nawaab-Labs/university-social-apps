@@ -79,7 +79,12 @@ export async function runScrapeCli(argv: string[], env: Env, { input, output, st
     }
 
     const askForCode = async ({ image: base64 }: CodeRequest): Promise<string> => {
-      await writeFile(image, Buffer.from(base64, 'base64'), { mode: 0o600 })
+      try {
+        await writeFile(image, Buffer.from(base64, 'base64'), { mode: 0o600 })
+      } catch (error) {
+        say(`Cannot write the security code image to ${image}. Is that folder writable by this user?`)
+        throw error
+      }
       say(`Open the security code image at ${image}, then type the code:`)
       return read()
     }
@@ -96,8 +101,17 @@ export async function runScrapeCli(argv: string[], env: Env, { input, output, st
       return 1
     }
     const text = `${JSON.stringify(outcome.result, null, 2)}\n`
-    if (flags.out) await writeFile(flags.out, text, { mode: 0o600 })
-    else output.write(text)
+    if (!flags.out) output.write(text)
+    else {
+      try {
+        await writeFile(flags.out, text, { mode: 0o600 })
+      } catch {
+        // The records are already here: losing them would mean another login.
+        say(`Cannot write ${flags.out}. Is that folder writable by this user? The result is on stdout instead.`)
+        output.write(text)
+        return 2
+      }
+    }
     return outcome.result.errors.length ? 1 : 0
   } catch (error) {
     say(error instanceof TypeError ? error.message : 'The run failed.')

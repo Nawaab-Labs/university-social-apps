@@ -17,5 +17,14 @@ const kept = lines.filter((line) => !/OcrClient|OCR_ENDPOINT|require\('\.\/ocr'\
 if (lines.length - kept.length !== 3) throw new Error('msrit-scraper changed: check how its code reader is wired in.')
 writeFileSync(index, kept.join('\n'))
 
+// Its manifest still names what was just removed, the command line included.
+const manifest = path.join(root, 'package.json')
+const described = JSON.parse(readFileSync(manifest, 'utf8'))
+delete described.exports?.['./ocr']
+delete described.bin
+delete described.files
+writeFileSync(manifest, `${JSON.stringify(described, null, 2)}\n`)
+rmSync(path.join(root, '..', '.bin', 'msrit-scrape'), { force: true })
+
 const left = readdirSync(root, { recursive: true }).filter((name) => /ocr/i.test(name))
 if (left.length) throw new Error(`Code reader files remain: ${left.join(', ')}`)

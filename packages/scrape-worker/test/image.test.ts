@@ -26,6 +26,7 @@ describe('code reader removal', () => {
 
     const names = await readdir(copy, { recursive: true })
     expect(names.filter((name) => /ocr/i.test(name))).toEqual([])
+    expect(await readFile(path.join(copy, 'package.json'), 'utf8')).not.toMatch(/ocr|msrit-scrape\.js/i)
     const probe = 'const m = require(process.argv[1]); console.log(JSON.stringify([typeof m.createSession, Object.keys(m.readers).length, "createOcrClient" in m, "DEFAULT_OCR_ENDPOINT" in m]))'
     // The copy has no dependencies of its own: they are found where the original's are.
     const { stdout } = await run(process.execPath, ['-e', probe, path.join(copy, 'src', 'index.js')], {
