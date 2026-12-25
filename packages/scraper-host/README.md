@@ -7,7 +7,8 @@ is `developer-portal/content/design/scrape-worker.md` SW-03 and SW-08 in
 ## Writing a compatible scraper
 
 A scraper is a folder with a program in any language and a `scraper.json`.
-[`examples/sample-python`](examples/sample-python) is a complete one.
+[`examples/sample-node`](examples/sample-node) and
+[`examples/sample-python`](examples/sample-python) are complete ones.
 
 ```json
 {
@@ -55,6 +56,32 @@ or logs. stderr is discarded.
 You receive only a few environment variables (`PATH`, the home and temporary
 folders, locale and display). Close your browser before exiting: what is still
 running is killed.
+
+## Releasing a college scraper
+
+The desktop app installs a college's scraper from one self-contained file on a
+GitHub release. The college's repository needs:
+
+1. `scraper.json`, with `command` exactly `["node", "<script>"]`: students have no
+   Node or Python of their own. `id` is the college's id in the app's catalogue.
+2. The entry script, speaking the protocol above. It runs on the Node inside the
+   desktop app.
+3. `package.json` with a `files` list (files and folders, no globs) that holds
+   everything the script loads, and a `package-lock.json` if it has dependencies.
+
+Then, from this repository:
+
+```bash
+npm ci --omit=dev --prefix /path/to/scraper
+npm run pack -w packages/scraper-host -- /path/to/scraper /path/to/output
+```
+
+It writes `<id>-<version>.scraper.gz` (the manifest, `package.json`, `LICENSE`,
+the `files` entries and the production dependencies; no links, dot files or
+timestamps) and prints its size and SHA-256. The same files give the same bytes.
+Attach it to a GitHub release without rebuilding it, and put the release URL,
+size, hash and version in `desktop/src/main/scraper/catalogue.ts`. Limits:
+32 MiB compressed, 128 MiB unpacked, 8000 files.
 
 ## Using the host
 
