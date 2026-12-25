@@ -285,3 +285,27 @@ th {
 .code-box form {
   margin-bottom: 10px;
 }
+
+.colleges {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.colleges li {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.college-name {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}

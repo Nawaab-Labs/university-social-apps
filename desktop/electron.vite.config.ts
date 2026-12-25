@@ -13,6 +13,8 @@ export default defineConfig(({ mode }) => {
         __GOOGLE_DESKTOP_CLIENT_ID__: JSON.stringify(env.GOOGLE_DESKTOP_CLIENT_ID ?? ''),
         __GOOGLE_DESKTOP_CLIENT_SECRET__: JSON.stringify(env.GOOGLE_DESKTOP_CLIENT_SECRET ?? ''),
       },
+      // The workspace package is compiled into the main bundle from its source.
+      resolve: { alias: { '@university-social/scraper-host': resolve(__dirname, '../packages/scraper-host/src/index.ts') } },
       build: { rollupOptions: { input: { index: resolve(__dirname, 'src/main/index.ts') } } },
     },
     preload: {

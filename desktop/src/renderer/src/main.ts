@@ -1,5 +1,6 @@
 import { PUSHABLE_DATASETS, type AcademicHistory, type Academics, type FeeProfile, type PushableDataset } from '../../shared/datasets'
-import { DEFAULT_OCR_ENDPOINT, OCR_ENDPOINT_GUIDANCE, normalizeOcrEndpoint, type AppState, type DesktopApi, type LastScrape, type OcrSettings, type ScrapeStatus, type SecondFactorType, type SendHistoryEntry, type SendOutcome, type StepId, type StepProgress, type StoredResults } from '../../shared/ipc'
+import { DEFAULT_OCR_ENDPOINT, OCR_ENDPOINT_GUIDANCE, normalizeOcrEndpoint, type AppState, type DesktopApi, type LastScrape, type OcrSettings, type ScrapeStatus, type SecondFactorType, type SendHistoryEntry, type ScraperResults, type SendOutcome, type StepId, type StepProgress, type StoredResults } from '../../shared/ipc'
+import { FOLDER_ID, MSRIT_ID, type CollegeOption } from '../../shared/ipc'
 import { buildParts, describeLeftOut, leftOutTotal, summarizeParts } from '../../shared/pushBody'
 import { asksForKeychainAccess, detailsSavedMessage, detailsStorageSentence, keychainPromptHint, diagnosticsOffWhileRefused, keychainRefusedNotice, keychainStillRefused, livesInSentence, noKeychainHelp, platformFromUserAgent } from '../../shared/wording'
 
@@ -41,6 +42,10 @@ function add(parent: HTMLElement, ...children: Child[]): void {
 const draft = { usn: '', dob: '', factorType: 'father_mobile' as SecondFactorType, factorValue: '', code: '', feeProfile: false }
 let notice: { text: string; bad: boolean } | null = null
 let results: StoredResults | null = null
+// What a scraper other than MSRIT fetched, and what is typed into its form. Both belong to one scraper only.
+let scraperResults: ScraperResults | null = null
+let scraperResultsKey = ''
+let scraperDraft: { id: string; values: Record<string, string> } = { id: '', values: {} }
 let resultsKey = ''
 let lastState: AppState | null = null
 // What the student has ticked to send. It starts as their last choice (none, the first time) and changes only when they tick.
@@ -150,6 +155,122 @@ function setupCard(state: AppState): HTMLElement {
   return card
 }
 
+/** Run an action and show why it did not work, if it did not. */
+function act(action: Promise<{ ok: true } | { ok: false; message: string }>): void {
+  void action.then((result) => say(result.ok ? '' : result.message, !result.ok))
+}
+
+const COLLEGE_STATUS: Record<CollegeOption['status'], string> = {
+  built_in: 'Built in',
+  not_ready: 'Not ready yet',
+  not_installed: 'Not installed',
+  installed: 'Installed',
+  update: 'Update available',
+}
+
+function collegeCard(state: AppState): HTMLElement {
+  const { selected, colleges, folder, installing } = state.scrapers
+  const running = state.scrape.phase === 'running'
+  const button = (label: string, onclick: () => void, extra: { primary?: boolean; disabled?: boolean } = {}): HTMLElement =>
+    h('button', { onclick, disabled: running || extra.disabled === true, ...(extra.primary ? { class: 'primary' } : {}) }, label)
+  const row = (name: string, draftScraper: boolean, note: string, ...actions: (HTMLElement | null)[]): HTMLElement =>
+    h(
+      'li',
+      {},
+      h(
+        'div',
+        { class: 'college-name' },
+        h('strong', {}, name),
+        draftScraper ? h('span', { class: 'pill warn' }, 'Draft') : null,
+        h('span', { class: 'muted' }, note),
+      ),
+      h('div', { class: 'row' }, ...actions),
+    )
+  const use = (id: string): HTMLElement =>
+    selected.id === id ? h('span', { class: 'pill ok' }, 'Selected') : button('Use', () => act(api.selectScraper(id)))
+
+  const rows = colleges.map((college) => {
+    if (installing?.id === college.id) {
+      return row(college.name, college.draft, `Downloading… ${installing.percent}%`, h('button', { onclick: () => act(api.cancelInstall()) }, 'Cancel download'))
+    }
+    const install = (label: string): HTMLElement => button(label, () => act(api.installScraper(college.id)), { disabled: installing !== null, primary: label !== 'Repair' })
+    const remove = college.removable
+      ? button('Remove', () => {
+          if (confirm(`Remove the ${college.name} scraper? Its saved details and the records it fetched are deleted from this computer too.`)) act(api.removeScraper(college.id))
+        })
+      : null
+    return row(
+      college.name,
+      college.draft,
+      COLLEGE_STATUS[college.status],
+      college.status === 'built_in' || college.status === 'installed' ? use(college.id) : null,
+      college.status === 'not_installed' ? install('Install') : null,
+      college.status === 'update' ? install('Update') : null,
+      college.status === 'installed' ? install('Repair') : null,
+      remove,
+    )
+  })
+
+  if (folder) {
+    rows.push(
+      row(
+        folder.name,
+        folder.draft,
+        `${folder.changed ? 'Changed since you allowed it. ' : 'Your own scraper: '}${folder.path}`,
+        folder.changed ? button('Review again', () => act(api.approveFolder()), { primary: true }) : use(FOLDER_ID),
+        button('Remove', () => {
+          if (confirm('Stop using this folder? Its saved details and the records it fetched are deleted. The folder itself is not touched.')) act(api.detachFolder())
+        }),
+      ),
+    )
+  }
+
+  return h(
+    'section',
+    { class: 'card' },
+    h('h2', {}, 'Your college'),
+    h('ul', { class: 'colleges' }, ...rows),
+    h('div', { class: 'row spaced' }, button('Add a scraper folder…', () => act(api.attachFolder())), h('span', { class: 'muted' }, 'A compatible scraper you have on this computer.')),
+  )
+}
+
+/** The form for a scraper other than MSRIT: the fields its manifest names. */
+function scraperSetupCard(state: AppState): HTMLElement {
+  const { selected } = state.scrapers
+  const card = h('section', { class: 'card' }, h('h2', {}, `Your ${selected.name} details`))
+  if (!state.secureStorageAvailable) {
+    card.append(h('p', {}, h('span', { class: 'pill bad' }, 'No keychain')), h('p', { class: 'muted' }, noKeychainHelp(state.platform)))
+    return card
+  }
+  if (selected.problem) {
+    card.append(h('p', { class: 'muted' }, selected.problem))
+    return card
+  }
+  const inputs = selected.fields.map((field) => {
+    const input = h('input', { name: `detail-${field.key}`, type: field.type, autocomplete: 'off', spellcheck: 'false', value: scraperDraft.values[field.key] ?? '' })
+    input.addEventListener('input', () => (scraperDraft.values[field.key] = input.value))
+    return h('label', {}, field.label, input)
+  })
+  card.append(
+    h('p', { class: 'muted' }, `${detailsStorageSentence(state.keychain)} These details are given to this scraper only.`),
+    ...inputs,
+    h(
+      'button',
+      {
+        class: 'primary',
+        onclick: async () => {
+          const values = Object.fromEntries(selected.fields.map((field) => [field.key, scraperDraft.values[field.key] ?? '']))
+          const result = await api.saveScraperDetails(selected.id, values)
+          if (result.ok) scraperDraft = { id: selected.id, values: {} }
+          say(result.ok ? detailsSavedMessage(state.keychain) : result.message, !result.ok)
+        },
+      },
+      'Save',
+    ),
+  )
+  return card
+}
+
 const STEP_LABELS: Record<StepId, string> = {
   login: 'Signing in to the portal',
   fee_profile: 'Fee profile',
@@ -175,7 +296,7 @@ function stepList(steps: StepProgress[]): HTMLElement {
         'li',
         { class: step.state === 'failed' ? 'step-failed' : step.state === 'done' ? 'step-done' : '' },
         h('span', { class: 'step-mark' }, STEP_MARKS[step.state]),
-        `${STEP_LABELS[step.id]}${count}`,
+        `${Object.hasOwn(STEP_LABELS, step.id) ? STEP_LABELS[step.id as StepId] : step.id.replaceAll('_', ' ')}${count}`,
       )
     }),
   )
@@ -284,6 +405,8 @@ function lastResult(last: LastScrape): HTMLElement {
 
 function fetchCard(state: AppState): HTMLElement {
   const status = state.scrape
+  const { selected } = state.scrapers
+  const msrit = selected.id === MSRIT_ID
   const card = h('section', { class: 'card' }, h('h2', {}, 'Fetch my records'))
   if (status.phase === 'running') {
     add(
@@ -293,7 +416,9 @@ function fetchCard(state: AppState): HTMLElement {
         { class: 'muted' },
         status.cancelling
           ? 'Cancelling…'
-          : 'A Chrome window opened on your computer. Leave it open and do not click in it: the app is reading the portal for you.',
+          : msrit
+            ? 'A Chrome window opened on your computer. Leave it open and do not click in it: the app is reading the portal for you.'
+            : `The ${selected.name} scraper is running. If it opens a browser window, leave it open.`,
       ),
       stepList(status.steps),
       codeBox(status),
@@ -311,6 +436,20 @@ function fetchCard(state: AppState): HTMLElement {
         },
         'Cancel',
       ),
+    )
+    return card
+  }
+  if (!msrit) {
+    add(
+      card,
+      h('p', { class: 'muted' }, `Runs the ${selected.name} scraper on this computer. If the portal shows a security code, you type it. Stay at the computer. These records stay on this computer: only MSRIT records can be sent to Better University.`),
+      h(
+        'div',
+        { class: 'row' },
+        h('button', { class: 'primary', onclick: () => act(api.startScrape({ feeProfile: false })) }, 'Fetch my records'),
+        h('button', { onclick: () => act(api.clearScraperDetails()) }, 'Change my details'),
+      ),
+      status.last ? lastResult(status.last) : null,
     )
     return card
   }
@@ -452,6 +591,38 @@ function resultsCard(state: AppState): HTMLElement {
           disabled: state.scrape.phase === 'running',
           onclick: async () => {
             if (!confirm('Delete the records saved on this computer? Your portal details stay.')) return
+            const result = await api.deleteLocalData()
+            say(result.ok ? 'Local records deleted.' : result.message, !result.ok)
+          },
+        },
+        'Delete local data',
+      ),
+    ),
+  )
+  return card
+}
+
+function scraperResultsCard(state: AppState): HTMLElement {
+  const card = h('section', { class: 'card' }, h('h2', {}, `Your ${state.scrapers.selected.name} records on this computer`))
+  const data = scraperResults
+  if (!data || (!data.academics && !data.academic_history && data.other.length === 0)) {
+    card.append(h('p', { class: 'muted' }, 'Nothing here yet.'))
+  } else {
+    if (data.academics) card.append(h('h2', { class: 'spaced' }, 'Attendance and marks'), h('p', { class: 'muted' }, `Fetched ${time(data.academics.savedAt)}.`), academicsView(data.academics.value))
+    if (data.academic_history) card.append(h('h2', { class: 'spaced' }, 'Exam history'), h('p', { class: 'muted' }, `Fetched ${time(data.academic_history.savedAt)}.`), historyView(data.academic_history.value))
+    if (data.other.length > 0) card.append(h('p', { class: 'muted spaced' }, `Also fetched, in the exported file only: ${data.other.join(', ').replaceAll('_', ' ')}.`))
+  }
+  card.append(
+    h(
+      'div',
+      { class: 'row spaced' },
+      h('button', { disabled: !data || (!data.academics && !data.academic_history && data.other.length === 0), onclick: () => act(api.exportScraperResults()) }, 'Export to a file…'),
+      h(
+        'button',
+        {
+          disabled: state.scrape.phase === 'running',
+          onclick: async () => {
+            if (!confirm('Delete the records saved on this computer, for every college? Your saved details stay.')) return
             const result = await api.deleteLocalData()
             say(result.ok ? 'Local records deleted.' : result.message, !result.ok)
           },
@@ -938,14 +1109,14 @@ function settingsCard(state: AppState): HTMLElement {
     refused ? h('p', { class: 'muted' }, diagnosticsOffWhileRefused()) : null,
     h('p', {}, h('span', { class: state.chrome.found ? 'pill ok' : 'pill bad' }, state.chrome.found ? 'Chrome found' : 'No Chrome'), state.chrome.found ? ` ${state.chrome.path}` : ''),
     updateSettingsRow(state),
-    state.credentials.saved || state.account.user || state.send.history.count > 0
+    state.credentials.saved || state.scrapers.selected.detailsSaved || state.account.user || state.send.history.count > 0
       ? h(
           'div',
           { class: 'row' },
           h(
             'span',
             {},
-            `On this computer: ${[state.credentials.saved ? `your portal details (${state.credentials.usn})` : null, state.account.user ? 'your sign-in' : null, state.send.history.count > 0 ? 'your send history' : null].filter((x) => x !== null).join(', ')}.`,
+            `On this computer: ${[state.credentials.saved ? `your portal details (${state.credentials.usn})` : null, state.scrapers.selected.detailsSaved ? `your ${state.scrapers.selected.name} details` : null, state.account.user ? 'your sign-in' : null, state.send.history.count > 0 ? 'your send history' : null].filter((x) => x !== null).join(', ')}.`,
           ),
           h(
             'button',
@@ -999,6 +1170,8 @@ function keychainRefusedCard(state: AppState): HTMLElement | null {
 }
 
 function homeScreen(state: AppState): HTMLElement {
+  const { selected } = state.scrapers
+  const msrit = selected.id === MSRIT_ID
   return h(
     'div',
     {},
@@ -1007,10 +1180,14 @@ function homeScreen(state: AppState): HTMLElement {
     h('p', { class: notice?.bad ? 'message bad' : 'message' }, notice?.text ?? ''),
     keychainRefusedCard(state),
     updateCard(state),
-    state.credentials.saved ? fetchCard(state) : setupCard(state),
-    resultsCard(state),
-    accountCard(state),
-    sendCard(state),
+    collegeCard(state),
+    msrit
+      ? state.credentials.saved ? fetchCard(state) : setupCard(state)
+      : selected.detailsSaved && !selected.problem ? fetchCard(state) : scraperSetupCard(state),
+    msrit ? resultsCard(state) : scraperResultsCard(state),
+    // Sending is for MSRIT records only; a sign-in stays visible so it can be ended.
+    msrit || state.account.user ? accountCard(state) : null,
+    msrit ? sendCard(state) : null,
     historyCard(),
     settingsCard(state),
   )
@@ -1025,6 +1202,7 @@ function render(state: AppState): void {
     codeRequestId = requestId
     draft.code = ''
   }
+  if (scraperDraft.id !== state.scrapers.selected.id) scraperDraft = { id: state.scrapers.selected.id, values: {} }
   if (!ocrDraft) ocrDraft = { ...state.settings.ocr }
   if (!ticksReady) {
     ticksReady = true
@@ -1035,10 +1213,12 @@ function render(state: AppState): void {
   const focusName = active instanceof HTMLInputElement || active instanceof HTMLSelectElement ? active.name : ''
   const caret = active instanceof HTMLInputElement ? active.selectionStart : null
 
+  // Only MSRIT needs Chrome from the start; without it the other colleges can still be chosen.
+  const needsChrome = !state.chrome.found && state.scrapers.selected.id === MSRIT_ID
   root.replaceChildren(
     ...(state.settings.ocr.localConsent === 'pending' ? [localOcrPermissionCard()] : []),
-    state.chrome.found ? homeScreen(state) : chromeScreen(state),
-    ...(!state.chrome.found ? [h('section', { class: 'card' }, ocrSettings(state))] : []),
+    needsChrome ? chromeScreen(state) : homeScreen(state),
+    ...(needsChrome ? [collegeCard(state), h('section', { class: 'card' }, ocrSettings(state))] : []),
   )
 
   if (focusName) {
@@ -1053,6 +1233,20 @@ function render(state: AppState): void {
 
   void loadResults(state)
   void loadHistory(state)
+  void loadScraperResults(state)
+}
+
+/** Read the chosen scraper's records again when the choice or what it saved changed. */
+async function loadScraperResults(state: AppState): Promise<void> {
+  const { id, savedAt } = state.scrapers.selected
+  const key = `${id}|${savedAt ?? ''}`
+  if (key === scraperResultsKey) return
+  scraperResultsKey = key
+  scraperResults = null
+  const loaded = id === MSRIT_ID ? null : await api.getScraperResults()
+  if (key !== scraperResultsKey) return
+  scraperResults = loaded
+  if (lastState) render(lastState)
 }
 
 /** Read the stored records again whenever something was saved or deleted. */

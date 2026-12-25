@@ -10,6 +10,11 @@ describeConformance('the Python sample', {
   credentials: { username: 'invented-person', password: 'invented-password-41' },
 })
 
+describeConformance('the Node sample', {
+  manifestDir: folder('../examples/sample-node'),
+  credentials: { username: 'invented-person', password: 'invented-password-41' },
+})
+
 describeConformance('the MSRIT adapter (library faked)', {
   manifestDir: folder('./fixtures/fake-msrit'),
   credentials: { usn: '1MS00XX000', dob: '01-01-2000', second_factor_type: 'father_mobile', second_factor_value: '9999900000' },

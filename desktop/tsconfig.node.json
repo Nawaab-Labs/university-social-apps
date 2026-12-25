@@ -13,7 +13,8 @@
     "isolatedModules": true,
     "verbatimModuleSyntax": true,
     "skipLibCheck": true,
-    "noEmit": true
+    "noEmit": true,
+    "paths": { "@university-social/scraper-host": ["../packages/scraper-host/src/index.ts"] }
   },
   "include": [
     "electron.vite.config.ts",

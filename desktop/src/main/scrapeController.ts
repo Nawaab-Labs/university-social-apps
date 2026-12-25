@@ -358,7 +358,7 @@ export class ScrapeController {
   /** Final step states: a started step is done unless it failed; one never reached is skipped. */
   private markEnded(failed: StepId[], keepDone = true): StepProgress[] {
     return this.currentSteps().map((step) => {
-      if (failed.includes(step.id)) return { ...step, state: 'failed' as const }
+      if ((failed as string[]).includes(step.id)) return { ...step, state: 'failed' as const }
       if (step.state === 'running' || step.state === 'done') return { ...step, state: keepDone ? ('done' as const) : ('skipped' as const) }
       return { ...step, state: 'skipped' as const }
     })
