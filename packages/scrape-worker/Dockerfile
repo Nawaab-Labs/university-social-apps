@@ -40,7 +40,7 @@ COPY --from=build /app/packages/scraper-host/node_modules packages/scraper-host/
 COPY --from=build /app/packages/scraper-host/dist packages/scraper-host/dist
 COPY --from=build /app/packages/scrape-worker/package.json packages/scrape-worker/
 COPY --from=build /app/packages/scrape-worker/dist packages/scrape-worker/dist
-COPY LICENSE ./
+COPY LICENSE THIRD_PARTY_NOTICES.md ./
 COPY packages/scrape-worker/docker/compat.mjs scraper/run_stage.mjs
 RUN cp scraper/run_stage.mjs scraper/run_stages.mjs \
  && echo "await import('./run_stage.mjs')" > scraper/run_stage.js \
@@ -49,6 +49,12 @@ RUN cp scraper/run_stage.mjs scraper/run_stages.mjs \
 # Fail the build, not the first start, if a dependency did not make it across.
 RUN node --input-type=module -e "await import('/app/packages/scrape-worker/dist/standalone/jobs.js'); await import('msrit-scraper'); const { listScrapers } = await import('/app/packages/scrape-worker/dist/standalone/scrapers.js'); await listScrapers()"
 ARG GIT_COMMIT=unknown
+ARG VERSION=0.0.0
+LABEL org.opencontainers.image.title="scrape-worker" \
+      org.opencontainers.image.source="https://github.com/Nawaab-Labs/university-social-apps" \
+      org.opencontainers.image.licenses="PolyForm-Strict-1.0.0" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${GIT_COMMIT}"
 ENV NODE_ENV=production HOME=/tmp WORKER_COMMIT=${GIT_COMMIT}
 USER 10001:10001
 ENTRYPOINT ["/usr/bin/tini", "--", "node", "/app/packages/scrape-worker/dist/cli.js"]

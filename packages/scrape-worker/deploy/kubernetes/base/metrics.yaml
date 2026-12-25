@@ -1,0 +1,112 @@
+# Serves the queue's counts inside the cluster, for an autoscaler. The public
+# image is enough: it needs no Google Chrome.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: scrape-worker-metrics
+  labels: &labels
+    app.kubernetes.io/name: scrape-worker
+    app.kubernetes.io/component: metrics
+spec:
+  replicas: 1
+  selector:
+    matchLabels: *labels
+  template:
+    metadata:
+      labels: *labels
+    spec:
+      serviceAccountName: scrape-worker
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: metrics
+          image: ghcr.io/nawaab-labs/scrape-worker
+          args: ["metrics"]
+          env:
+            - name: WORKER_AUTH_MODE
+              value: oidc-file
+            - name: WORKER_IDENTITY_TOKEN_FILE
+              value: /var/run/secrets/worker/token
+            - name: CF_ACCESS_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: scrape-worker-cf-access
+                  key: CF_ACCESS_CLIENT_ID
+                  optional: true
+            - name: CF_ACCESS_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: scrape-worker-cf-access
+                  key: CF_ACCESS_CLIENT_SECRET
+                  optional: true
+          envFrom:
+            - configMapRef:
+                name: scrape-worker-config
+          ports:
+            - name: http
+              containerPort: 9090
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 30
+            timeoutSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 30
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 192Mi
+          volumeMounts:
+            - name: identity
+              mountPath: /var/run/secrets/worker
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: identity
+          projected:
+            defaultMode: 0440
+            sources:
+              - serviceAccountToken:
+                  audience: set-in-your-overlay
+                  expirationSeconds: 3600
+                  path: token
+        - name: tmp
+          emptyDir:
+            sizeLimit: 32Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: scrape-worker-metrics
+  labels:
+    app.kubernetes.io/name: scrape-worker
+    app.kubernetes.io/component: metrics
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: scrape-worker
+    app.kubernetes.io/component: metrics
+  ports:
+    - name: http
+      port: 9090
+      targetPort: http

@@ -15,6 +15,6 @@ export default tseslint.config(
   },
   { files: ['desktop/src/main/**', 'desktop/src/preload/**', 'desktop/scripts/**', 'desktop/*.ts', 'desktop/test/**'], languageOptions: { globals: globals.node } },
   { files: ['desktop/src/renderer/**', 'packages/scrape-worker/src/standalone/public/**'], languageOptions: { globals: globals.browser } },
-  { files: ['packages/scrape-worker/docker/**'], languageOptions: { globals: globals.node } },
+  { files: ['packages/scrape-worker/docker/**', 'packages/scrape-worker/ci/**'], languageOptions: { globals: globals.node } },
   { files: ['**/*.mjs'], languageOptions: { globals: globals.node } },
 )

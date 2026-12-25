@@ -6,6 +6,13 @@ runs Better University's queue on its servers (`managed`). The design is
 `Nawaab-Labs/better-university`. The image holds no secret, no Google Chrome and
 no security code reader: a person types the code.
 
+## Releases and deployment
+
+Releases are published as `ghcr.io/nawaab-labs/scrape-worker:X.Y.Z`, signed,
+by pushing a tag `scrape-worker-vX.Y.Z` (the workflow is
+`.github/workflows/scrape-worker-image.yml`). The cluster files, the Cloud Run
+steps and the owner's guide are in [`deploy/`](deploy/README.md).
+
 ## Build
 
 From the repository root:

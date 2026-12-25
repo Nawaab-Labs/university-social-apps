@@ -1,0 +1,12 @@
+# A node drain takes one worker at a time. With one replica it does not block
+# the drain.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: scrape-worker
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: scrape-worker
+      app.kubernetes.io/component: worker

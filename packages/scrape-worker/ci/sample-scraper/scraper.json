@@ -1,0 +1,2 @@
+{ "protocol": 1, "id": "sample", "name": "Sample college", "version": "1.0.0", "command": ["node", "run.mjs"], "status": "draft",
+  "credentials": [{ "key": "username", "label": "Username", "type": "text" }], "stages": ["academics"], "uploads": [] }

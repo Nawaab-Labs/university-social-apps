@@ -1,0 +1,43 @@
+# Copy this folder to overlays/mine and fill in the four marked values. It holds
+# no secret. See ../../../README.md.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+# Uncomment when KEDA is installed.
+# components:
+#   - ../../components/keda
+
+images:
+  # 1. Your private image with Google Chrome, by digest.
+  - name: scrape-worker-chrome
+    newName: registry.example.com/private/scrape-worker-chrome
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  # 2. The published public image, by the digest the release printed.
+  - name: ghcr.io/nawaab-labs/scrape-worker
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+
+configMapGenerator:
+  - name: scrape-worker-config
+    behavior: merge
+    literals:
+      # 3. The server's public origin.
+      - WORKER_API_BASE=https://api.example.com
+
+patches:
+  # 4. The token audience: the same text as "audience" in WORKER_OIDC_IDENTITIES.
+  - target:
+      kind: Deployment
+    patch: |
+      - op: replace
+        path: /spec/template/spec/volumes/0/projected/sources/0/serviceAccountToken/audience
+        value: https://api.example.com
+  # Only if your registry needs a login: create this Secret, or remove this.
+  - target:
+      kind: Deployment
+      name: scrape-worker
+    patch: |
+      - op: add
+        path: /spec/template/spec/imagePullSecrets
+        value:
+          - name: scrape-worker-registry
