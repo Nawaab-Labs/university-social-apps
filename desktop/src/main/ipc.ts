@@ -18,8 +18,8 @@ import type { SendHistoryStore } from './desktop/historyStore'
 import type { PushController } from './desktop/push'
 import type { LocalOcrService } from './localOcr'
 import type { ResultStore } from './resultStore'
-import type { ScrapeController } from './scrapeController'
 import { ChromeNotInstalledError } from './scraper/errors'
+import type { ScraperHub } from './scraper/hub'
 import { SecureStorageDecryptError, SecureStorageUnavailableError, saveSessionToKeychain, type Cipher } from './secureStorage'
 import type { SettingsStore } from './settings'
 import type { UpdateController } from './updateController'
@@ -31,7 +31,8 @@ export interface IpcDeps {
   vault: CredentialVault
   store: ResultStore
   chrome: ChromeSession
-  scrape: ScrapeController
+  /** The chosen scraper: MSRIT's controller behind it, or another scraper's run. */
+  scrapers: ScraperHub
   settings: SettingsStore
   localOcr: Pick<LocalOcrService, 'state' | 'setConsent'>
   /** The Better University sign-in (DS-04) and sending (DS-05). */
@@ -76,6 +77,8 @@ export async function buildState(deps: IpcDeps): Promise<AppState> {
   const settings = await deps.settings.get()
   const account = await accountState(deps, secureAvailable)
   const history = secureAvailable ? await historySummary(deps) : { count: 0, lastAt: null }
+  // Read first: it also loads the choice that decides which run `scrape` shows.
+  const scrapers = await deps.scrapers.state()
   return {
     appVersion: deps.appVersion,
     platform: process.platform,
@@ -85,7 +88,8 @@ export async function buildState(deps: IpcDeps): Promise<AppState> {
     keychain,
     credentials,
     stored,
-    scrape: deps.scrape.state,
+    scrape: deps.scrapers.scrapeState,
+    scrapers,
     settings,
     localOcr: deps.localOcr.state,
     account,
@@ -152,7 +156,7 @@ export function createHandlers(deps: IpcDeps, broadcast: () => void): Record<str
     },
 
     [IPC.chromeSmokeTest]: async (): Promise<ActionResult<SmokeTestInfo>> => {
-      if (deps.scrape.running) return fail('scrape_running', 'A fetch is running. Wait for it to finish.')
+      if (deps.scrapers.running) return fail('scrape_running', 'A fetch is running. Wait for it to finish.')
       if (!(await findChrome())) return fail('chrome_not_installed', 'Google Chrome is not installed.')
       try {
         return { ok: true, ...(await deps.chrome.smokeTest()) }
@@ -165,7 +169,7 @@ export function createHandlers(deps: IpcDeps, broadcast: () => void): Record<str
     },
 
     [IPC.saveCredentials]: async (input): Promise<ActionResult> => {
-      if (deps.scrape.running) return fail('scrape_running', 'A fetch is running. Wait for it to finish.')
+      if (deps.scrapers.running) return fail('scrape_running', 'A fetch is running. Wait for it to finish.')
       try {
         await deps.vault.save(input)
         broadcast()
@@ -190,7 +194,7 @@ export function createHandlers(deps: IpcDeps, broadcast: () => void): Record<str
     // "Save my details", offered after the student refused keychain access: ask again, then write this run's
     // details and records to disk, encrypted.
     [IPC.saveToKeychain]: async (): Promise<ActionResult> => {
-      if (deps.scrape.running) return fail('scrape_running', 'A fetch is running. Wait for it to finish.')
+      if (deps.scrapers.running) return fail('scrape_running', 'A fetch is running. Wait for it to finish.')
       try {
         const status = await saveSessionToKeychain(deps.cipher)
         broadcast()
@@ -207,12 +211,13 @@ export function createHandlers(deps: IpcDeps, broadcast: () => void): Record<str
     // a failed login's page copy can show the typed USN, date of birth or second factor. The Better University
     // sign-in and the record of what was sent go as well (DESK-09).
     [IPC.clearCredentials]: async (): Promise<ActionResult> => {
-      if (deps.scrape.running) return fail('scrape_running', 'A fetch is running. Cancel it first.')
+      if (deps.scrapers.running) return fail('scrape_running', 'A fetch is running. Cancel it first.')
       if (deps.push.sending) return fail('send_busy', 'A send is in progress. Wait for it to finish.')
       if (deps.account.signingIn) return fail('sign_in_busy', 'Sign-in is open. Cancel it first.')
       // Each step on its own: one that fails (a locked file, no network) must not leave the others undone.
       const steps: [string, () => Promise<unknown>][] = [
         ['details', () => deps.vault.clear()],
+        ['scraper details', () => deps.scrapers.forgetAllDetails()],
         ['diagnostics', () => rm(deps.diagnosticsDir, { recursive: true, force: true })],
         ['sign-in', () => deps.account.signOut()],
         ['history', () => deps.history.clear()],
@@ -234,21 +239,22 @@ export function createHandlers(deps: IpcDeps, broadcast: () => void): Record<str
 
     [IPC.startScrape]: async (request): Promise<ActionResult> => {
       const feeProfile = typeof request === 'object' && request !== null && (request as { feeProfile?: unknown }).feeProfile === true
-      return deps.scrape.start({ feeProfile })
+      return deps.scrapers.start({ feeProfile })
     },
 
-    [IPC.cancelScrape]: async (): Promise<ActionResult> => deps.scrape.cancel(),
+    [IPC.cancelScrape]: async (): Promise<ActionResult> => deps.scrapers.cancel(),
 
-    [IPC.useManualSecurityCode]: async (requestId): Promise<ActionResult> => deps.scrape.useManualSecurityCode(requestId),
+    [IPC.useManualSecurityCode]: async (requestId): Promise<ActionResult> => deps.scrapers.useManualSecurityCode(requestId),
 
-    [IPC.submitSecurityCode]: async (code, requestId): Promise<ActionResult> => deps.scrape.submitSecurityCode(code, requestId),
+    [IPC.submitSecurityCode]: async (code, requestId): Promise<ActionResult> => deps.scrapers.submitSecurityCode(code, requestId),
 
     [IPC.getResults]: () => loadResults(deps),
 
     // "Delete local data": the stored records and any diagnostic snapshots. The saved details stay (see "Forget my details").
     [IPC.deleteLocalData]: async (): Promise<ActionResult> => {
-      if (deps.scrape.running) return fail('scrape_running', 'A fetch is running. Cancel it first.')
+      if (deps.scrapers.running) return fail('scrape_running', 'A fetch is running. Cancel it first.')
       await deps.store.clear()
+      await deps.scrapers.deleteAllResults()
       await rm(deps.diagnosticsDir, { recursive: true, force: true })
       broadcast()
       return { ok: true }
@@ -261,7 +267,7 @@ export function createHandlers(deps: IpcDeps, broadcast: () => void): Record<str
     },
 
     [IPC.setOcrSettings]: async (options): Promise<ActionResult> => {
-      if (deps.scrape.running) return fail('scrape_running', 'A fetch is running. Wait for it to finish.')
+      if (deps.scrapers.running) return fail('scrape_running', 'A fetch is running. Wait for it to finish.')
       try {
         if (!(await deps.settings.setOcrSettings(options))) {
           return fail('invalid_input', `Choose an OCR mode and enter a valid endpoint. ${OCR_ENDPOINT_GUIDANCE}`)
@@ -297,7 +303,25 @@ export function createHandlers(deps: IpcDeps, broadcast: () => void): Record<str
 
     // The window passes the names of the ticked data sets; the main process
     // checks them, builds the body itself and needs the window to be showing (DS-08).
-    [IPC.sendRecords]: (request) => deps.push.send(request),
+    [IPC.sendRecords]: async (request) => {
+      // Only the bundled MSRIT scraper may upload (SW-03). Other scrapers' results are also kept in separate
+      // files that sending never reads.
+      if (!(await deps.scrapers.msritSelected())) return fail('refused', 'Only records from the built-in MSRIT scraper can be sent.')
+      return deps.push.send(request)
+    },
+
+    [IPC.selectScraper]: (id) => deps.scrapers.select(id),
+    [IPC.installScraper]: (id) => deps.scrapers.install(id),
+    [IPC.cancelInstall]: async (): Promise<ActionResult> => deps.scrapers.cancelInstall(),
+    [IPC.removeScraper]: (id) => deps.scrapers.remove(id),
+    // These take no argument: the folder comes from the system picker and the consent is a system dialog.
+    [IPC.attachFolder]: () => deps.scrapers.attachFolder(),
+    [IPC.approveFolder]: () => deps.scrapers.approveFolder(),
+    [IPC.detachFolder]: () => deps.scrapers.detachFolder(),
+    [IPC.saveScraperDetails]: (id, values) => deps.scrapers.saveDetails(id, values),
+    [IPC.clearScraperDetails]: () => deps.scrapers.clearDetails(),
+    [IPC.getScraperResults]: () => deps.scrapers.results(),
+    [IPC.exportScraperResults]: () => deps.scrapers.exportResults(),
 
     [IPC.getSendHistory]: async () => {
       if (!(await deps.cipher.isAvailable())) return []

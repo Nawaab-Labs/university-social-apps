@@ -29,6 +29,10 @@ import { PushController } from '../src/main/desktop/push'
 import { SessionStore } from '../src/main/desktop/sessionStore'
 import { buildState, createHandlers, registerIpc, sendStateToWindow, type IpcDeps } from '../src/main/ipc'
 import { ResultStore } from '../src/main/resultStore'
+import { CATALOGUE } from '../src/main/scraper/catalogue'
+import { ScraperData } from '../src/main/scraper/data'
+import { ScraperHub } from '../src/main/scraper/hub'
+import { ScraperInstaller } from '../src/main/scraper/install'
 import { ScrapeController } from '../src/main/scrapeController'
 import { createSafeStorageCipher, type Cipher, type SafeStorageLike } from '../src/main/secureStorage'
 import { SettingsStore } from '../src/main/settings'
@@ -82,6 +86,21 @@ describe('IPC handlers', () => {
     const world = options.world ?? fakeWorld()
     const sessions = new SessionStore(cipher, join(tmp.path(), 'desktop-session.bin'), () => new Date('2026-12-01T00:00:00Z'))
     const history = new SendHistoryStore(cipher, join(tmp.path(), 'send-history.bin'))
+    const installer = new ScraperInstaller({ root: join(tmp.path(), 'scrapers'), catalogue: CATALOGUE, fetch: async () => Promise.reject(new Error('offline')) })
+    const scrapers = new ScraperHub({
+      msrit: controller,
+      installer,
+      catalogue: CATALOGUE,
+      data: new ScraperData(cipher, join(tmp.path(), 'scraper-data')),
+      cipher,
+      filePath: join(tmp.path(), 'scraper-choice.json'),
+      nodePath: process.execPath,
+      isWindowVisible: () => options.visible ?? true,
+      pickFolder: async () => null,
+      confirmFolder: async () => false,
+      saveExport: async () => false,
+      onChange: broadcast,
+    })
     const account = new AccountController({
       google: options.google ?? CLIENT,
       fetch: world.fetch,
@@ -103,7 +122,7 @@ describe('IPC handlers', () => {
       platform: 'macos',
       libraryVersion: '0.1.0',
       isWindowVisible: () => options.visible ?? true,
-      scrapeRunning: () => controller.running,
+      scrapeRunning: () => scrapers.running,
       onChange: broadcast,
     })
     const deps: IpcDeps = {
@@ -117,7 +136,7 @@ describe('IPC handlers', () => {
       settings,
       diagnosticsDir,
       localOcr: { state: { status: 'pending', endpoint: DEFAULT_OCR_ENDPOINT, message: 'Choose whether to enable on-device OCR.' }, setConsent: vi.fn(async () => undefined) },
-      scrape: controller,
+      scrapers,
       update: new UpdateController({ mode: 'off', currentVersion: '0.0.0-test', updater: fakeUpdater().updater, fetch: world.fetch, busy: () => false, onChange: broadcast }),
       chrome: { running: false, smokeTest } as unknown as IpcDeps['chrome'],
     }

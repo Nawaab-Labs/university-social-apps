@@ -24,6 +24,17 @@ export const IPC = {
   submitSecurityCode: 'scrape:security-code',
   getResults: 'results:get',
   deleteLocalData: 'results:delete',
+  selectScraper: 'scraper:select',
+  installScraper: 'scraper:install',
+  cancelInstall: 'scraper:cancel-install',
+  removeScraper: 'scraper:remove',
+  attachFolder: 'scraper:attach-folder',
+  approveFolder: 'scraper:approve-folder',
+  detachFolder: 'scraper:detach-folder',
+  saveScraperDetails: 'scraper:save-details',
+  clearScraperDetails: 'scraper:clear-details',
+  getScraperResults: 'scraper:get-results',
+  exportScraperResults: 'scraper:export-results',
   setDiagnostics: 'settings:set-diagnostics',
   setOcrSettings: 'settings:set-ocr',
   setLocalOcrConsent: 'settings:set-local-ocr-consent',
@@ -51,7 +62,8 @@ export type StepId = 'login' | ScrapeStageId
 export type StepState = 'pending' | 'running' | 'done' | 'failed' | 'skipped'
 
 export interface StepProgress {
-  id: StepId
+  /** A `StepId` for MSRIT; for another scraper, one of the stages its manifest names. */
+  id: StepId | (string & {})
   state: StepState
   /** For example courses read so far, while `running`. */
   done?: number
@@ -119,7 +131,7 @@ export type ScrapeOutcome = 'ok' | 'partial' | 'failed' | 'cancelled'
 export type ScrapeNeeds = 'chrome' | 'details' | null
 
 export interface ScrapeIssue {
-  step: StepId | null
+  step: StepProgress['id'] | null
   message: string
   /** The library's own code and message. Only set when the student turned diagnostics on. */
   detail?: string
@@ -195,6 +207,56 @@ export type UpdateState =
   | { phase: 'downloading'; version: string; percent: number }
   | { phase: 'ready'; version: string }
 
+/** MSRIT's scraper, built into the app and the only one that may send records (SW-03). */
+export const MSRIT_ID = 'msrit'
+/** The id used to select the folder the student attached. */
+export const FOLDER_ID = 'folder'
+
+export type CollegeStatus = 'built_in' | 'not_ready' | 'not_installed' | 'installed' | 'update'
+
+export interface CollegeOption {
+  id: string
+  name: string
+  status: CollegeStatus
+  draft: boolean
+  /** Files of it are on this computer, so it can be removed. */
+  removable: boolean
+}
+
+export interface CredentialFieldSpec {
+  key: string
+  label: string
+  type: 'text' | 'password'
+}
+
+export interface ScraperState {
+  selected: {
+    /** `msrit`, `folder`, or a college's id. */
+    id: string
+    kind: 'msrit' | 'college' | 'folder'
+    name: string
+    draft: boolean
+    /** The details its manifest asks for. Empty for MSRIT, which has its own form. */
+    fields: CredentialFieldSpec[]
+    detailsSaved: boolean
+    /** Null when it can run; otherwise what to do first. */
+    problem: string | null
+    /** When its newest result was saved; null for MSRIT, whose results are in `stored`. */
+    savedAt: string | null
+  }
+  colleges: CollegeOption[]
+  folder: { name: string; path: string; draft: boolean; changed: boolean } | null
+  installing: { id: string; percent: number } | null
+}
+
+/** What a scraper other than MSRIT has fetched. Only the two data sets with a schema are shown as tables. */
+export interface ScraperResults {
+  academics: { savedAt: string; value: DatasetMap['academics'] } | null
+  academic_history: { savedAt: string; value: DatasetMap['academic_history'] } | null
+  /** Names of further data sets, which are only in the exported file. */
+  other: string[]
+}
+
 export interface AppState {
   appVersion: string
   platform: string
@@ -212,6 +274,7 @@ export interface AppState {
   /** When each data set was last stored on this computer (ISO time), or null. */
   stored: Record<DatasetName, string | null>
   scrape: ScrapeStatus
+  scrapers: ScraperState
   settings: AppSettings
   localOcr: LocalOcrState
   account: AccountState
@@ -349,6 +412,19 @@ export interface DesktopApi {
   submitSecurityCode(code: string, requestId: string): Promise<ActionResult>
   getResults(): Promise<StoredResults>
   deleteLocalData(): Promise<ActionResult>
+  /** Choose which scraper "Fetch my records" uses. */
+  selectScraper(id: string): Promise<ActionResult>
+  installScraper(id: string): Promise<ActionResult>
+  cancelInstall(): Promise<ActionResult>
+  removeScraper(id: string): Promise<ActionResult>
+  /** The main process shows the folder picker and the consent; the window never names a path. */
+  attachFolder(): Promise<ActionResult>
+  approveFolder(): Promise<ActionResult>
+  detachFolder(): Promise<ActionResult>
+  saveScraperDetails(id: string, values: Record<string, string>): Promise<ActionResult>
+  clearScraperDetails(): Promise<ActionResult>
+  getScraperResults(): Promise<ScraperResults | null>
+  exportScraperResults(): Promise<ActionResult>
   setDiagnostics(on: boolean): Promise<ActionResult>
   setOcrSettings(options: OcrSettingsInput): Promise<ActionResult>
   setLocalOcrConsent(allowed: boolean): Promise<ActionResult>

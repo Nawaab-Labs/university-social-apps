@@ -217,6 +217,42 @@ copies of portal pages on your computer, so leave them off unless asked.
 **Open Chrome (test)** in Settings starts Chrome at `about:blank` and does not
 contact the college portal.
 
+### Choosing a college
+
+MSRIT is built into the app and is the default, so an existing install works as
+before, offline and with no new step. Its runs are unchanged: the app calls the
+`msrit-scraper` library itself, because the host's MSRIT adapter has no fee
+profile, no diagnostics and no on-device reader.
+
+Other colleges are **Install**, **Installed**, **Update available** or **Not ready
+yet**, and draft scrapers are marked. St. Stephen's and SRMIST have no release,
+so both are not ready yet.
+
+- **The catalogue** (`desktop/src/main/scraper/catalogue.ts`) is part of the app.
+  It pins each college's repository, version, exact release URL, size and
+  SHA-256. The app installs nothing else, so a new scraper version arrives with
+  an app update. No setting or environment variable changes it.
+- **Installing** happens in the main process, over HTTPS, following redirects
+  only to GitHub's release hosts. Size and hash are checked before unpacking; the
+  manifest must match the catalogue; the folder is then moved into
+  `<user data>/scrapers/<id>` in one step. No install script runs. Before every
+  run the files are compared with the release again.
+- **Your own scraper** (**Add a scraper folder**) is not sandboxed. The app says
+  so, names the folder and asks first, and asks again when any file in it changes
+  (a top-level `.git` is not counted).
+- Both run with the app itself in Node mode, so students need no Node. A folder
+  scraper written in another language needs that language on `PATH`.
+- Each scraper has its own encrypted details and records under
+  `<user data>/scraper-data`. A person types every security code: these scrapers
+  are not given the on-device reader. Their records can be viewed and exported,
+  never sent. Only the built-in MSRIT scraper's records can be sent.
+- The on-device reader's local address is open to any program on the computer
+  while you allow it (see below), which includes a scraper folder you add.
+
+To add a college, its repository publishes a release file
+([how](packages/scraper-host/README.md#releasing-a-college-scraper)) and its
+entry in the catalogue gets the URL, size and SHA-256.
+
 ### Security-code settings and the OCR service
 
 Packaged desktop builds include the OCR runtime, Python dependencies and model
